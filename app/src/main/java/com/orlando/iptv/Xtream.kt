@@ -7,14 +7,25 @@ import java.net.URL
 import java.net.URLEncoder
 
 enum class Kind { MOVIE, SERIES, LIVE }
-data class Item(val kind: Kind, val id: String, val name: String, val img: String, val ext: String = "mp4", val rating: String = "")
+data class Item(val kind: Kind, val id: String, val name: String, val img: String, val ext: String = "mp4", val rating: String = "", val url: String = "")
 data class Category(val id: String, val name: String)
 data class Episode(val id: String, val title: String, val ext: String, val season: Int, val num: Int)
 data class Detail(val plot: String, val episodes: List<Episode>)
+data class Prog(val title: String, val start: Long, val stop: Long)
 
-class Xtream(raw: String, val user: String, val pass: String) {
+interface Source {
+    fun login(): Boolean
+    fun categories(kind: Kind): List<Category>
+    fun items(kind: Kind, cat: String): List<Item>
+    fun detail(item: Item): Detail
+    fun url(item: Item): String
+    fun episodeUrl(e: Episode): String
+    fun all(kind: Kind): List<Item>
+    fun epg(item: Item): List<Prog> = emptyList()
+}
+
+class Xtream(raw: String, val user: String, val pass: String) : Source {
     val base: String = raw.trim().trimEnd('/').let { if (it.startsWith("http")) it else "http://$it" }
-
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     private fun get(action: String?, vararg params: Pair<String, String>): String {
@@ -28,29 +39,16 @@ class Xtream(raw: String, val user: String, val pass: String) {
         return c.inputStream.bufferedReader().use { it.readText() }
     }
 
-    fun login(): Boolean =
-        JSONObject(get(null)).optJSONObject("user_info")?.optString("auth") == "1"
+    override fun login(): Boolean = JSONObject(get(null)).optJSONObject("user_info")?.optString("auth") == "1"
 
-    fun categories(kind: Kind): List<Category> {
-        val action = when (kind) {
-            Kind.MOVIE -> "get_vod_categories"
-            Kind.SERIES -> "get_series_categories"
-            Kind.LIVE -> "get_live_categories"
-        }
-        val a = JSONArray(get(action))
-        return (0 until a.length()).map {
-            val o = a.getJSONObject(it)
-            Category(o.optString("category_id"), o.optString("category_name"))
-        }
+    override fun categories(kind: Kind): List<Category> {
+        val a = JSONArray(get(when (kind) { Kind.MOVIE -> "get_vod_categories"; Kind.SERIES -> "get_series_categories"; Kind.LIVE -> "get_live_categories" }))
+        return (0 until a.length()).map { val o = a.getJSONObject(it); Category(o.optString("category_id"), o.optString("category_name")) }
     }
 
-    fun items(kind: Kind, cat: String): List<Item> {
-        val action = when (kind) {
-            Kind.MOVIE -> "get_vod_streams"
-            Kind.SERIES -> "get_series"
-            Kind.LIVE -> "get_live_streams"
-        }
-        val a = JSONArray(get(action, "category_id" to cat))
+    override fun items(kind: Kind, cat: String): List<Item> {
+        val action = when (kind) { Kind.MOVIE -> "get_vod_streams"; Kind.SERIES -> "get_series"; Kind.LIVE -> "get_live_streams" }
+        val a = JSONArray(if (cat.isEmpty()) get(action) else get(action, "category_id" to cat))
         return (0 until a.length()).map {
             val o = a.getJSONObject(it)
             when (kind) {
@@ -61,12 +59,12 @@ class Xtream(raw: String, val user: String, val pass: String) {
         }
     }
 
-    fun movieDetail(id: String): String =
-        JSONObject(get("get_vod_info", "vod_id" to id)).optJSONObject("info")?.optString("plot") ?: ""
-
-    fun series(id: String): Detail {
-        val o = JSONObject(get("get_series_info", "series_id" to id))
-        val plot = o.optJSONObject("info")?.optString("plot") ?: ""
+    override fun detail(item: Item): Detail {
+        if (item.kind != Kind.SERIES) {
+            val plot = JSONObject(get("get_vod_info", "vod_id" to item.id)).optJSONObject("info")?.optString("plot") ?: ""
+            return Detail(plot, emptyList())
+        }
+        val o = JSONObject(get("get_series_info", "series_id" to item.id))
         val eps = mutableListOf<Episode>()
         val e = o.optJSONObject("episodes")
         e?.keys()?.forEach { s ->
@@ -76,14 +74,116 @@ class Xtream(raw: String, val user: String, val pass: String) {
                 eps += Episode(x.optString("id"), x.optString("title"), x.optString("container_extension", "mp4"), s.toIntOrNull() ?: 0, x.optInt("episode_num"))
             }
         }
-        return Detail(plot, eps.sortedWith(compareBy({ it.season }, { it.num })))
+        return Detail(o.optJSONObject("info")?.optString("plot") ?: "", eps.sortedWith(compareBy({ it.season }, { it.num })))
     }
 
-    fun url(i: Item): String = when (i.kind) {
-        Kind.MOVIE -> "$base/movie/$user/$pass/${i.id}.${i.ext}"
-        Kind.LIVE -> "$base/live/$user/$pass/${i.id}.m3u8"
+    override fun url(item: Item): String = when (item.kind) {
+        Kind.MOVIE -> "$base/movie/$user/$pass/${item.id}.${item.ext}"
+        Kind.LIVE -> "$base/live/$user/$pass/${item.id}.m3u8"
         Kind.SERIES -> ""
     }
 
-    fun episodeUrl(e: Episode) = "$base/series/$user/$pass/${e.id}.${e.ext}"
+    override fun episodeUrl(e: Episode) = "$base/series/$user/$pass/${e.id}.${e.ext}"
+
+    private val allCache = HashMap<Kind, List<Item>>()
+    @Synchronized
+    override fun all(kind: Kind): List<Item> = allCache.getOrPut(kind) { items(kind, "") }
+
+    private fun dec(s: String) = runCatching { String(android.util.Base64.decode(s, android.util.Base64.DEFAULT)) }.getOrDefault(s)
+
+    override fun epg(item: Item): List<Prog> {
+        if (item.kind != Kind.LIVE) return emptyList()
+        val arr = JSONObject(get("get_short_epg", "stream_id" to item.id, "limit" to "4")).optJSONArray("epg_listings") ?: return emptyList()
+        val now = System.currentTimeMillis() / 1000
+        return (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            Prog(dec(o.optString("title")), o.optString("start_timestamp").toLongOrNull() ?: 0L, o.optString("stop_timestamp").toLongOrNull() ?: 0L)
+        }.filter { it.stop == 0L || it.stop > now }
+    }
+}
+
+/** Lista M3U/M3U8 por URL. Canales = En vivo; nombres con S01E02 o 1x02 = Series; enlaces /movie/ o .mp4/.mkv = Películas. */
+class M3u(raw: String) : Source {
+    private val listUrl = raw.trim().let { if (it.startsWith("http")) it else "http://$it" }
+
+    private class SeriesData(val group: String, val item: Item, val eps: MutableList<Episode> = mutableListOf())
+
+    private var loaded = false
+    private val flat = ArrayList<Pair<String, Item>>()
+    private val series = LinkedHashMap<String, SeriesData>()
+    private val urls = HashMap<String, String>()
+
+    @Synchronized
+    private fun load() {
+        if (loaded) return
+        val c = URL(listUrl).openConnection() as HttpURLConnection
+        c.connectTimeout = 15000
+        c.readTimeout = 60000
+        c.setRequestProperty("User-Agent", "Mozilla/5.0")
+        val attr = Regex("([A-Za-z0-9_-]+)=\"([^\"]*)\"")
+        val vod = Regex("\\.(mp4|mkv|avi)(\\?.*)?$", RegexOption.IGNORE_CASE)
+        val ep = Regex("^(.*?)[\\s._-]*(?:[Ss](\\d{1,2})[\\s._-]*[Ee](\\d{1,3})|(\\d{1,2})[xX](\\d{1,3}))\\b[\\s._:-]*(.*)$")
+        flat.clear(); series.clear(); urls.clear()
+        var name = ""; var logo = ""; var group = "Sin categoría"
+        c.inputStream.bufferedReader().useLines { lines ->
+            for (raw2 in lines) {
+                val l = raw2.trim()
+                if (l.startsWith("#EXTINF")) {
+                    val m = attr.findAll(l).associate { it.groupValues[1].lowercase() to it.groupValues[2] }
+                    logo = m["tvg-logo"] ?: ""
+                    group = (m["group-title"] ?: "").ifBlank { "Sin categoría" }
+                    name = l.substringAfterLast(',').trim().ifBlank { m["tvg-name"] ?: "Canal" }
+                } else if (l.isNotEmpty() && !l.startsWith("#")) {
+                    val ext = l.substringAfterLast('.').substringBefore('?').take(4)
+                    val m = ep.matchEntire(name)
+                    val title = m?.groupValues?.get(1)?.trim()?.trim('-', '.', '_', ' ') ?: ""
+                    if (m != null && title.isNotBlank()) {
+                        val sn = m.groupValues[2].ifEmpty { m.groupValues[4] }.toInt()
+                        val en = m.groupValues[3].ifEmpty { m.groupValues[5] }.toInt()
+                        val rest = m.groupValues[6].trim()
+                        val key = "$group|${title.lowercase()}"
+                        val sd = series.getOrPut(key) { SeriesData(group, Item(Kind.SERIES, key, title, logo)) }
+                        val id = "e${urls.size}"
+                        urls[id] = l
+                        sd.eps += Episode(id, rest.ifBlank { "Episodio $en" }, ext, sn, en)
+                    } else {
+                        val kind = if ("/movie/" in l || "/series/" in l || vod.containsMatchIn(l)) Kind.MOVIE else Kind.LIVE
+                        flat += group to Item(kind, flat.size.toString(), name.ifBlank { "Canal" }, logo, ext, "", l)
+                    }
+                    name = ""; logo = ""
+                }
+            }
+        }
+        loaded = true
+    }
+
+    fun hasSeries(): Boolean { load(); return series.isNotEmpty() }
+
+    override fun all(kind: Kind): List<Item> {
+        load()
+        return if (kind == Kind.SERIES) series.values.map { it.item } else flat.filter { it.second.kind == kind }.map { it.second }
+    }
+
+    override fun login(): Boolean { load(); return flat.isNotEmpty() || series.isNotEmpty() }
+
+    override fun categories(kind: Kind): List<Category> {
+        load()
+        val names = if (kind == Kind.SERIES) series.values.map { it.group } else flat.filter { it.second.kind == kind }.map { it.first }
+        return names.distinct().map { Category(it, it) }
+    }
+
+    override fun items(kind: Kind, cat: String): List<Item> {
+        load()
+        return if (kind == Kind.SERIES) series.values.filter { it.group == cat }.map { it.item }
+        else flat.filter { it.second.kind == kind && it.first == cat }.map { it.second }
+    }
+
+    override fun detail(item: Item): Detail {
+        load()
+        val eps = series[item.id]?.eps ?: emptyList<Episode>()
+        return Detail("", eps.sortedWith(compareBy({ it.season }, { it.num })))
+    }
+
+    override fun url(item: Item) = item.url
+    override fun episodeUrl(e: Episode) = urls[e.id] ?: ""
 }
