@@ -11,7 +11,25 @@ import android.os.Bundle
 import android.util.Rational
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.WindowManager
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -87,6 +105,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(this)
+        Playback.resize = Store.resizeMode()
+        if (Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
+        }
         if (Build.VERSION.SDK_INT >= 33) notif.launch(Manifest.permission.POST_NOTIFICATIONS)
         setContent { MaterialTheme(colorScheme = darkColorScheme(primary = BLUE, background = BG, surface = BG)) { App() } }
     }
@@ -136,6 +158,18 @@ fun App() {
     LaunchedEffect(cur != null) { if (cur != null) while (true) { delay(5000); Playback.saveHist() } }
     LaunchedEffect(Playback.fs) {
         act?.requestedOrientation = if (Playback.fs) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+    LaunchedEffect(fsNow) {
+        val w = act?.window
+        if (w != null) {
+            val ctl = WindowCompat.getInsetsController(w, w.decorView)
+            if (fsNow) {
+                ctl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                ctl.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                ctl.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
     }
     BackHandler(enabled = Playback.fs || Playback.expanded || detail != null || multi) {
         if (Playback.fs) Playback.fs = false
@@ -252,7 +286,15 @@ fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: (
             Box(Modifier.weight(1f)) { content() }
         }
     } else {
-        Box(Modifier.fillMaxSize()) {
+        val conn = remember {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (Nav.navExpanded && (Math.abs(available.x) > 2f || Math.abs(available.y) > 2f)) Nav.navExpanded = false
+                    return Offset.Zero
+                }
+            }
+        }
+        Box(Modifier.fillMaxSize().nestedScroll(conn)) {
             content()
             if (!liveOpen) FloatingNav(sections, Nav.sec) { Nav.sec = it; Nav.searching = false }
         }
@@ -261,21 +303,28 @@ fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: (
 
 @Composable
 fun FloatingNav(sections: List<Section>, sel: Section, onSel: (Section) -> Unit) {
+    val expanded = Nav.navExpanded
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         Row(
-            Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp).navigationBarsPadding().fillMaxWidth()
+            Modifier.padding(bottom = 12.dp).navigationBarsPadding()
                 .clip(RoundedCornerShape(36.dp)).background(Color(0xEE15151A)).border(1.dp, Color(0xFF2A2A30), RoundedCornerShape(36.dp)).padding(8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly
+            verticalAlignment = Alignment.CenterVertically
         ) {
             sections.forEach { t ->
-                val on = t == sel
-                Column(
-                    Modifier.weight(1f).clip(RoundedCornerShape(28.dp)).background(if (on) Color(0xFF2E2E36) else Color.Transparent)
-                        .clickable { onSel(t) }.padding(vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                AnimatedVisibility(
+                    visible = expanded || t == sel,
+                    enter = expandHorizontally() + fadeIn(),
+                    exit = shrinkHorizontally() + fadeOut()
                 ) {
-                    Text(t.icon, fontSize = 20.sp)
-                    Text(t.label, color = if (on) Color.White else GRAY, fontSize = 11.sp, maxLines = 1)
+                    val on = t == sel
+                    Column(
+                        Modifier.width(62.dp).clip(RoundedCornerShape(28.dp)).background(if (on) Color(0xFF2E2E36) else Color.Transparent)
+                            .clickable { if (!expanded) Nav.navExpanded = true else { onSel(t); Nav.navExpanded = false } }.padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(t.icon, fontSize = 20.sp)
+                        Text(t.label, color = if (on) Color.White else GRAY, fontSize = 11.sp, maxLines = 1)
+                    }
                 }
             }
         }
@@ -827,8 +876,9 @@ fun Tile(url: String, name: String, active: Boolean, onClick: () -> Unit, onRemo
 
 
 @Composable
-fun PlayerSurface(modifier: Modifier, controller: Boolean = true, swipe: Boolean = false) {
+fun PlayerSurface(modifier: Modifier, controller: Boolean = true, swipe: Boolean = false, fullscreen: Boolean = false) {
     val ctx = LocalContext.current
+    val cfg = LocalConfiguration.current
     val e = Playback.exo ?: Playback.player(ctx)
     AndroidView(
         factory = { c ->
@@ -856,7 +906,18 @@ fun PlayerSurface(modifier: Modifier, controller: Boolean = true, swipe: Boolean
                 if (swipe && live) setOnTouchListener { _, ev -> det.onTouchEvent(ev) }
             }
         },
-        update = { it.useController = controller && !AppState.inPip; it.player = e },
+        update = {
+            it.useController = controller && !AppState.inPip
+            it.player = e
+            val vr = Playback.videoRatio
+            val sr = cfg.screenWidthDp.toFloat() / cfg.screenHeightDp.coerceAtLeast(1)
+            it.resizeMode = if (!fullscreen) AspectRatioFrameLayout.RESIZE_MODE_FIT else when (Playback.resize) {
+                1 -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                3 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                else -> if (vr > 0f && Math.abs(vr / sr - 1f) < 0.25f) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
+        },
         modifier = modifier
     )
 }
@@ -898,25 +959,59 @@ fun VideoArea(onCollapse: () -> Unit) {
 @Composable
 fun FullscreenView() {
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        PlayerSurface(Modifier.fillMaxSize(), swipe = true)
+        PlayerSurface(Modifier.fillMaxSize(), swipe = true, fullscreen = true)
         VideoOverlays()
+        Text(
+            "⤢ " + RESIZE_LABELS[Playback.resize], color = Color.White, fontSize = 13.sp,
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = 20.dp, end = 16.dp)
+                .background(Color(0x99000000), RoundedCornerShape(20.dp)).clickable { Playback.cycleResize() }.padding(horizontal = 14.dp, vertical = 8.dp)
+        )
+    }
+}
+
+fun miniSkip(ctx: android.content.Context, d: Int) {
+    val e = Playback.exo ?: return
+    val cur = Playback.current ?: return
+    if (cur.live) Playback.zap(ctx, d)
+    else if (d > 0 && e.hasNextMediaItem()) e.seekToNextMediaItem()
+    else if (d < 0 && e.hasPreviousMediaItem()) e.seekToPreviousMediaItem()
+    else e.seekTo((e.currentPosition + d * 10_000L).coerceAtLeast(0L))
+}
+
+@Composable
+fun MiniBtn(label: String, big: Boolean = false, onClick: () -> Unit) {
+    Box(Modifier.size(if (big) 46.dp else 38.dp).clip(CircleShape).background(Color(0x77000000)).clickable(onClick = onClick), Alignment.Center) {
+        Text(label, color = Color.White, fontSize = if (big) 22.sp else 17.sp)
     }
 }
 
 @Composable
 fun MiniPlayer(onExpand: () -> Unit) {
     val e = Playback.exo ?: return
+    val ctx = LocalContext.current
+    val vis = remember { MutableTransitionState(false).apply { targetState = true } }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
-        Box(
-            Modifier.padding(end = 16.dp, bottom = if (LocalWide.current) 16.dp else 96.dp).width(210.dp).aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(14.dp)).background(Color.Black).border(1.dp, Color(0xFF2A2A30), RoundedCornerShape(14.dp))
+        AnimatedVisibility(
+            visibleState = vis,
+            modifier = Modifier.padding(end = 16.dp, bottom = if (LocalWide.current) 16.dp else 96.dp),
+            enter = fadeIn() + scaleIn(initialScale = 0.3f, transformOrigin = TransformOrigin(0.5f, 0f)) + slideInVertically { -it / 3 }
         ) {
-            PlayerSurface(Modifier.fillMaxSize(), controller = false)
-            Box(Modifier.fillMaxSize().clickable(onClick = onExpand))
-            Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0x99000000)).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(Playback.title, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                Text(if (Playback.playing) "⏸" else "▶", color = Color.White, modifier = Modifier.clickable { e.playWhenReady = !e.playWhenReady }.padding(8.dp))
-                Text("✕", color = Color.White, modifier = Modifier.clickable { Playback.stop() }.padding(8.dp))
+            Box(
+                Modifier.width(240.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(Color.Black)
+                    .border(1.dp, Color(0xFF2A2A30), RoundedCornerShape(14.dp))
+            ) {
+                PlayerSurface(Modifier.fillMaxSize(), controller = false)
+                Box(Modifier.fillMaxSize().background(Color(0x44000000)).clickable(onClick = onExpand))
+                Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    MiniBtn("⏮") { miniSkip(ctx, -1) }
+                    MiniBtn(if (Playback.playing) "⏸" else "▶", big = true) { e.playWhenReady = !e.playWhenReady }
+                    MiniBtn("⏭") { miniSkip(ctx, 1) }
+                }
+                Text("✕", color = Color.White, modifier = Modifier.align(Alignment.TopEnd).clickable { Playback.stop() }.padding(10.dp))
+                Text(
+                    Playback.title, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0x77000000)).padding(horizontal = 8.dp, vertical = 3.dp)
+                )
             }
         }
     }

@@ -11,9 +11,12 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+
+val RESIZE_LABELS = listOf("Automático", "Ajustar", "Zoom", "Estirar")
 
 /** Estado de navegación que sobrevive al abrir y cerrar pantallas (para volver a la misma sección). */
 object Nav {
@@ -25,10 +28,11 @@ object Nav {
     var liveSearch by mutableStateOf(false)
     var liveAz by mutableStateOf(false)
     var guide by mutableStateOf(false)
+    var navExpanded by mutableStateOf(true)
     private val states = HashMap<String, LazyListState>()
     fun listState(k: String): LazyListState = states.getOrPut(k) { LazyListState() }
     fun reset() {
-        sec = Section.LIVE; searching = false; searchQ = ""; liveCat = null; liveQuery = ""; liveSearch = false; liveAz = false; guide = false
+        sec = Section.LIVE; searching = false; searchQ = ""; liveCat = null; liveQuery = ""; liveSearch = false; liveAz = false; guide = false; navExpanded = true
         states.clear()
     }
 }
@@ -43,6 +47,8 @@ object Playback {
     var title by mutableStateOf("")
     var note by mutableStateOf("")
     var banner by mutableStateOf("")
+    var resize by mutableStateOf(0)
+    var videoRatio by mutableStateOf(0f)
     var src: Source? = null
     var channels: List<Item> = emptyList()
 
@@ -66,6 +72,9 @@ object Playback {
                     "Audio no compatible: " + (audio[0].getTrackFormat(0).sampleMimeType ?: "?") else ""
             }
             override fun onPlayerError(error: PlaybackException) { note = "Error de reproducción (${error.errorCodeName})" }
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.height > 0) videoRatio = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+            }
         })
         exo = p
         return p
@@ -87,6 +96,12 @@ object Playback {
     }
 
     fun collapse() { expanded = false; fs = false }
+
+    fun cycleResize() {
+        resize = (resize + 1) % 4
+        Store.setResizeMode(resize)
+        banner = "Formato: " + RESIZE_LABELS[resize]
+    }
 
     fun zap(c: Context, d: Int) {
         val cur = current ?: return

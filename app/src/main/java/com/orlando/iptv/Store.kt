@@ -71,6 +71,9 @@ object Store {
         p.edit().putString("type", type).putString("url", url).putString("user", user).putString("pass", pass).apply()
     }
 
+    fun resizeMode(): Int = p.getInt("resize", 0)
+    fun setResizeMode(v: Int) { p.edit().putInt("resize", v).apply() }
+
     fun logout() { p.edit().clear().apply(); favs.clear(); hist.clear(); hidden.clear(); mv.clear() }
 
     private fun saveHidden() { p.edit().putString("hidden", JSONArray(hidden.toList()).toString()).apply() }
