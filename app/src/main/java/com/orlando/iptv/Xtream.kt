@@ -93,7 +93,7 @@ class Xtream(raw: String, val user: String, val pass: String) : Source {
 
     override fun epg(item: Item): List<Prog> {
         if (item.kind != Kind.LIVE) return emptyList()
-        val arr = JSONObject(get("get_short_epg", "stream_id" to item.id, "limit" to "4")).optJSONArray("epg_listings") ?: return emptyList()
+        val arr = JSONObject(get("get_short_epg", "stream_id" to item.id, "limit" to "8")).optJSONArray("epg_listings") ?: return emptyList()
         val now = System.currentTimeMillis() / 1000
         return (0 until arr.length()).map {
             val o = arr.getJSONObject(it)

@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -65,10 +66,11 @@ val BG = Color(0xFF040714)
 val CARD = Color(0xFF1A1D29)
 val BLUE = Color(0xFF0063E5)
 val GRAY = Color(0xFFCACACA)
+val ORANGE = Color(0xFFFF6A00)
 val LocalWide = compositionLocalOf { false }
 
 enum class Section(val icon: String, val label: String) {
-    MOVIES("🎬", "Películas"), SERIES("📺", "Series"), LIVE("🔴", "En vivo"), SEARCH("🔍", "Buscar"), DOWNLOADS("⬇️", "Descargas")
+    LIVE("📺", "TV en vivo"), MOVIES("🎬", "Películas"), SERIES("🎞️", "Series"), DOWNLOADS("⬇️", "Descargas"), SETTINGS("⚙️", "Ajustes")
 }
 
 fun Section.kind() = when (this) { Section.MOVIES -> Kind.MOVIE; Section.SERIES -> Kind.SERIES; else -> Kind.LIVE }
@@ -186,36 +188,337 @@ fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: (
         value = withContext(Dispatchers.IO) { runCatching { (src as? M3u)?.hasSeries() ?: true }.getOrDefault(false) }
     }
     val sections = Section.values().filter { hasSeries || it != Section.SERIES }
-    var sec by remember { mutableStateOf(sections[0]) }
+    var sec by remember { mutableStateOf(Section.LIVE) }
+    var searching by remember { mutableStateOf(false) }
+    BackHandler(enabled = searching) { searching = false }
     val content: @Composable () -> Unit = {
-        when (sec) {
+        if (searching) Search(src, onOpen) { searching = false }
+        else when (sec) {
+            Section.LIVE -> LiveScreen(src, onMulti)
             Section.DOWNLOADS -> Downloads(onPlay)
-            Section.SEARCH -> Search(src, onOpen)
-            else -> Shelf(src, sec.kind(), onOpen, onPlay, onMulti, onLogout)
+            Section.SETTINGS -> SettingsScreen(onLogout)
+            else -> Shelf(src, sec.kind(), onOpen, onPlay) { searching = true }
         }
     }
     if (LocalWide.current) {
         Row(Modifier.fillMaxSize()) {
             NavigationRail(containerColor = Color(0xFF0F1224)) {
                 Spacer(Modifier.height(24.dp))
-                sections.forEach { t -> NavigationRailItem(selected = sec == t, onClick = { sec = t }, icon = { Text(t.icon) }, label = { Text(t.label) }) }
+                sections.forEach { t -> NavigationRailItem(selected = sec == t, onClick = { sec = t; searching = false }, icon = { Text(t.icon) }, label = { Text(t.label) }) }
             }
             Box(Modifier.weight(1f)) { content() }
         }
     } else {
-        Scaffold(
-            containerColor = BG,
-            bottomBar = {
-                NavigationBar(containerColor = Color(0xFF0F1224)) {
-                    sections.forEach { t -> NavigationBarItem(selected = sec == t, onClick = { sec = t }, icon = { Text(t.icon) }, label = { Text(t.label) }) }
-                }
-            }
-        ) { pad -> Box(Modifier.padding(pad)) { content() } }
+        Box(Modifier.fillMaxSize()) {
+            content()
+            if (!AppState.liveSplit) FloatingNav(sections, sec) { sec = it; searching = false }
+        }
     }
 }
 
 @Composable
-fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: () -> Unit, onLogout: () -> Unit) {
+fun FloatingNav(sections: List<Section>, sel: Section, onSel: (Section) -> Unit) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        Row(
+            Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp).navigationBarsPadding().fillMaxWidth()
+                .clip(RoundedCornerShape(36.dp)).background(Color(0xEE15151A)).border(1.dp, Color(0xFF2A2A30), RoundedCornerShape(36.dp)).padding(8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            sections.forEach { t ->
+                val on = t == sel
+                Column(
+                    Modifier.weight(1f).clip(RoundedCornerShape(28.dp)).background(if (on) Color(0xFF2E2E36) else Color.Transparent)
+                        .clickable { onSel(t) }.padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(t.icon, fontSize = 20.sp)
+                    Text(t.label, color = if (on) Color.White else GRAY, fontSize = 11.sp, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(onLogout: () -> Unit) {
+    val ctx = LocalContext.current
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Text("Ajustes", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text("$APP_NAME 3.0", color = GRAY)
+        Spacer(Modifier.height(24.dp))
+        OutlinedButton(onClick = {
+            Store.unhide("")
+            Toast.makeText(ctx, "Categorías restauradas", Toast.LENGTH_SHORT).show()
+        }) { Text("Mostrar categorías ocultas") }
+        Spacer(Modifier.height(12.dp))
+        Button(onClick = onLogout) { Text("Cerrar sesión") }
+    }
+}
+
+@Composable
+fun RoundBtn(icon: String, onClick: () -> Unit) {
+    Box(Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF1B1B1F)).clickable(onClick = onClick), Alignment.Center) { Text(icon, fontSize = 18.sp) }
+}
+
+@Composable
+fun ToggleIcon(icon: String, on: Boolean, onClick: () -> Unit) {
+    Box(Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) ORANGE else Color.Transparent).clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 8.dp)) {
+        Text(icon, fontSize = 18.sp)
+    }
+}
+
+fun left(p: Prog, nowSec: Long): String {
+    val m = ((p.stop - nowSec) / 60).coerceAtLeast(0)
+    return if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m"
+}
+
+@Composable
+fun LiveScreen(src: Source, onMulti: () -> Unit) {
+    val ctx = LocalContext.current
+    val act = ctx as? Activity
+    var catId by remember { mutableStateOf<String?>(null) }
+    var showCats by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
+    var q by remember { mutableStateOf("") }
+    var az by remember { mutableStateOf(false) }
+    var sel by remember { mutableStateOf<Item?>(null) }
+    var guide by remember { mutableStateOf(false) }
+    var fs by remember { mutableStateOf(false) }
+    val cats by produceState<List<Category>>(emptyList()) {
+        value = withContext(Dispatchers.IO) { runCatching { src.categories(Kind.LIVE) }.getOrDefault(emptyList()) }
+    }
+    val loaded by produceState<List<Item>?>(null, catId) {
+        val c = catId
+        value = null
+        value = if (c == "FAV") emptyList() else withContext(Dispatchers.IO) {
+            runCatching { if (c == null) src.all(Kind.LIVE) else src.items(Kind.LIVE, c) }.getOrDefault(emptyList())
+        }
+    }
+    val base = if (catId == "FAV") Store.favs.filter { it.kind == Kind.LIVE } else loaded
+    val shown = base?.let { l ->
+        val f = if (q.isBlank()) l else l.filter { q.trim().lowercase() in it.name.lowercase() }
+        if (az) f.sortedBy { it.name.lowercase() } else f
+    }
+    val catName = when (catId) { null -> "Todos los canales"; "FAV" -> "Favoritos"; else -> cats.firstOrNull { it.id == catId }?.name ?: "Canales" }
+
+    val exo = remember {
+        ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(Dl.http())).build().apply { playWhenReady = true }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            exo.release(); AppState.playing = false; AppState.liveSplit = false
+            act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+    LaunchedEffect(sel) {
+        val s0 = sel
+        AppState.liveSplit = s0 != null
+        AppState.playing = s0 != null
+        if (s0 != null) { exo.setMediaItem(MediaItem.fromUri(src.url(s0))); exo.prepare(); exo.playWhenReady = true } else exo.stop()
+    }
+    LaunchedEffect(fs) { act?.requestedOrientation = if (fs) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    BackHandler(enabled = sel != null) { if (fs) fs = false else { sel = null; guide = false } }
+
+    val playerView: @Composable () -> Unit = {
+        AndroidView(
+            factory = { c ->
+                PlayerView(c).apply {
+                    player = exo
+                    keepScreenOn = true
+                    setFullscreenButtonClickListener { fs = !fs }
+                }
+            },
+            update = { it.useController = !AppState.inPip },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+
+    val s = sel
+    if (s != null && (fs || AppState.inPip)) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) { playerView() }
+        return
+    }
+    val sh = shown
+    Column(Modifier.fillMaxSize()) {
+        if (s != null) {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) { playerView() }
+            val num = (sh?.indexOfFirst { it.id == s.id } ?: -1) + 1
+            Row(Modifier.fillMaxWidth().background(Color(0xFF1B1B1F)).padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (num > 0) {
+                    Box(Modifier.background(ORANGE, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp)) {
+                        Text("$num", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                }
+                Text(s.name.uppercase(), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(
+                    "＋▦", color = GRAY, fontSize = 16.sp,
+                    modifier = Modifier.clickable {
+                        val msg = when {
+                            Store.mv.any { it.id == s.id } -> "Ya está en Multiview"
+                            Store.mv.size >= 4 -> "Multiview admite hasta 4 canales"
+                            else -> { Store.mv.add(s); "Añadido a Multiview (${Store.mv.size}/4)" }
+                        }
+                        Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                    }.padding(8.dp)
+                )
+                Row(Modifier.background(Color(0xFF26262B), RoundedCornerShape(24.dp)).padding(4.dp)) {
+                    ToggleIcon("📺", !guide) { guide = false }
+                    ToggleIcon("🗓️", guide) { guide = true }
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                RoundBtn("☰") { showCats = true }
+                Spacer(Modifier.width(12.dp))
+                if (searching) {
+                    OutlinedTextField(q, { q = it }, singleLine = true, placeholder = { Text("Buscar canal") }, modifier = Modifier.weight(1f))
+                } else {
+                    Column(Modifier.weight(1f)) {
+                        Text(catName, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${sh?.size ?: 0} canales", color = GRAY, fontSize = 12.sp)
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                RoundBtn("🔍") { searching = !searching; if (!searching) q = "" }
+                Spacer(Modifier.width(8.dp))
+                RoundBtn("⇅") { az = !az }
+                if (Store.mv.isNotEmpty()) { Spacer(Modifier.width(8.dp)); RoundBtn("▦") { onMulti() } }
+            }
+        }
+        if (guide && s != null) {
+            GuideList(src, s, Modifier.weight(1f))
+        } else if (sh == null) {
+            Box(Modifier.fillMaxWidth().weight(1f), Alignment.Center) { CircularProgressIndicator(color = ORANGE) }
+        } else if (sh.isEmpty()) {
+            Text("No hay canales.", color = GRAY, modifier = Modifier.padding(16.dp))
+        } else {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                itemsIndexed(sh) { idx, c ->
+                    if (s == null) ChannelCard(src, c, idx + 1) { sel = c }
+                    else ChannelCompact(c, c.id == s.id) { sel = c }
+                }
+                item { Spacer(Modifier.height(100.dp)) }
+            }
+        }
+    }
+    if (showCats) {
+        AlertDialog(
+            onDismissRequest = { showCats = false },
+            confirmButton = { TextButton(onClick = { showCats = false }) { Text("Cerrar") } },
+            title = { Text("Categorías") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    item { CatRow("Todos los canales", catId == null) { catId = null; showCats = false } }
+                    item { CatRow("Favoritos", catId == "FAV") { catId = "FAV"; showCats = false } }
+                    items(cats) { c -> CatRow(c.name, catId == c.id) { catId = c.id; showCats = false } }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+fun CatRow(name: String, on: Boolean, onClick: () -> Unit) {
+    Text(name, color = if (on) ORANGE else Color.White, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp))
+}
+
+@Composable
+fun ChannelCard(src: Source, c: Item, num: Int, onClick: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val progs by produceState<List<Prog>>(EpgCache.get(c.id) ?: emptyList(), c.id) {
+        val cached = EpgCache.get(c.id)
+        if (cached != null) value = cached else {
+            val r = withContext(Dispatchers.IO) { runCatching { src.epg(c) }.getOrDefault(emptyList()) }
+            EpgCache.put(c.id, r)
+            value = r
+        }
+    }
+    val fav = Store.favs.any { it.kind == Kind.LIVE && it.id == c.id }
+    val now = progs.firstOrNull()
+    val nowSec = System.currentTimeMillis() / 1000
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(shape).border(1.dp, Color(0xFF2A2A30), shape)
+            .background(Color(0xFF0B0B0E)).focusBorder().clickable(onClick = onClick).padding(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                AsyncImage(model = c.img, contentDescription = null, contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(84.dp).clip(RoundedCornerShape(16.dp)).background(CARD))
+                Text("$num", color = GRAY, fontSize = 12.sp)
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(c.name.uppercase(), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (now != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(now.title, color = GRAY, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        Spacer(Modifier.width(8.dp))
+                        Text(left(now, nowSec), color = GRAY, fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    val frac = ((nowSec - now.start).toFloat() / (now.stop - now.start).coerceAtLeast(1)).coerceIn(0f, 1f)
+                    LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().height(3.dp), color = Color.White, trackColor = Color(0xFF26262B))
+                } else {
+                    Text("En vivo", color = ORANGE, fontSize = 13.sp)
+                }
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(if (fav) "♥" else "♡", color = if (fav) ORANGE else GRAY, fontSize = 22.sp, modifier = Modifier.clickable { Store.toggleFav(c) }.padding(4.dp))
+                if (progs.size > 1) Text(if (open) "⌃" else "⌄", color = GRAY, fontSize = 20.sp, modifier = Modifier.clickable { open = !open }.padding(4.dp))
+            }
+        }
+        if (open) progs.drop(1).forEach { Text("${hm(it.start)}   ${it.title}", color = GRAY, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
+    }
+}
+
+@Composable
+fun ChannelCompact(c: Item, selected: Boolean, onClick: () -> Unit) {
+    val fav = Store.favs.any { it.kind == Kind.LIVE && it.id == c.id }
+    val nowTitle = EpgCache.get(c.id)?.firstOrNull()?.title
+    Row(
+        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp))
+            .background(if (selected) Color(0xFF26262B) else Color.Transparent).focusBorder().clickable(onClick = onClick).padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AsyncImage(model = c.img, contentDescription = null, contentScale = ContentScale.Fit,
+            modifier = Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)).background(CARD))
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(c.name.uppercase(), color = if (selected) ORANGE else Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (selected) { Spacer(Modifier.width(12.dp)); Text("● EN VIVO", color = ORANGE, fontSize = 13.sp) }
+            }
+            if (nowTitle != null) Text(nowTitle, color = GRAY, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text(if (fav) "♥" else "♡", color = if (fav) ORANGE else GRAY, fontSize = 24.sp, modifier = Modifier.clickable { Store.toggleFav(c) }.padding(8.dp))
+    }
+}
+
+@Composable
+fun GuideList(src: Source, c: Item, modifier: Modifier) {
+    val progs by produceState<List<Prog>?>(null, c.id) {
+        value = withContext(Dispatchers.IO) { runCatching { src.epg(c) }.getOrDefault(emptyList()) }
+    }
+    val l = progs
+    LazyColumn(modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+        if (l == null) item { CircularProgressIndicator(color = ORANGE) }
+        else if (l.isEmpty()) item { Text("Sin guía disponible para este canal.", color = GRAY) }
+        else items(l) { p ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                Text("${hm(p.start)}–${hm(p.stop)}", color = ORANGE, fontSize = 14.sp, modifier = Modifier.width(110.dp))
+                Text(p.title, color = Color.White, fontSize = 15.sp)
+            }
+        }
+    }
+}
+
+@Composable
+fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onSearch: () -> Unit) {
     val ctx = LocalContext.current
     val cats by produceState<List<Category>?>(null, kind) {
         value = null
@@ -223,17 +526,13 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
     }
     val list = cats?.filter { "${kind.name}|${it.id}" !in Store.hidden }
     val hiddenCount = Store.hidden.count { it.startsWith("${kind.name}|") }
-    val mvCount = Store.mv.size
     val resume = Store.hist.filter { it.item.kind == kind }
     val favs = Store.favs.filter { it.kind == kind }
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(APP_NAME.uppercase(), fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp, color = BLUE)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (kind == Kind.LIVE && mvCount > 0) TextButton(onClick = onMulti) { Text("Multiview ($mvCount)", color = BLUE) }
-                    TextButton(onClick = onLogout) { Text("Salir", color = GRAY) }
-                }
+                RoundBtn("🔍", onSearch)
             }
         }
         if (resume.isNotEmpty()) item { ResumeRow(resume, onPlay) }
@@ -249,6 +548,7 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
         if (hiddenCount > 0) item {
             TextButton(onClick = { Store.unhide("${kind.name}|") }, modifier = Modifier.padding(8.dp)) { Text("Mostrar $hiddenCount categorías ocultas", color = GRAY) }
         }
+        item { Spacer(Modifier.height(100.dp)) }
     }
 }
 
@@ -426,6 +726,7 @@ fun Downloads(onPlay: (Play) -> Unit) {
                 TextButton(onClick = { Dl.remove(ctx, d.request.id) }) { Text("✕", color = GRAY) }
             }
         }
+        item { Spacer(Modifier.height(100.dp)) }
     }
 }
 
@@ -512,7 +813,7 @@ fun Player(p: Play, src: Source) {
 }
 
 @Composable
-fun Search(src: Source, onOpen: (Item) -> Unit) {
+fun Search(src: Source, onOpen: (Item) -> Unit, onClose: () -> Unit) {
     var q by remember { mutableStateOf("") }
     var res by remember { mutableStateOf<List<Item>?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -531,11 +832,17 @@ fun Search(src: Source, onOpen: (Item) -> Unit) {
     }
     val r = res
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { OutlinedTextField(q, { q = it }, label = { Text("Buscar películas, series y canales") }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onClose) { Text("←", color = Color.White, fontSize = 20.sp) }
+                OutlinedTextField(q, { q = it }, label = { Text("Buscar películas, series y canales") }, singleLine = true, modifier = Modifier.weight(1f))
+            }
+        }
         if (busy) item { Text("Buscando...", color = GRAY) }
         else if (r == null) item { Text("Escribe al menos 2 letras.", color = GRAY) }
         else if (r.isEmpty()) item { Text("Sin resultados.", color = GRAY) }
         else items(r.chunked(cols)) { row -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { row.forEach { Poster(it, onOpen) } } }
+        item { Spacer(Modifier.height(100.dp)) }
     }
 }
 

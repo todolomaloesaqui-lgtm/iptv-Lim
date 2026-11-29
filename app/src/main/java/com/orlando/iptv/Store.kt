@@ -29,6 +29,13 @@ data class Hist(val item: Item, val url: String, val title: String, val pos: Lon
 object AppState {
     var playing by mutableStateOf(false)
     var inPip by mutableStateOf(false)
+    var liveSplit by mutableStateOf(false)
+}
+
+object EpgCache {
+    private val map = HashMap<String, Pair<Long, List<Prog>>>()
+    @Synchronized fun get(id: String): List<Prog>? = map[id]?.takeIf { System.currentTimeMillis() - it.first < 5 * 60_000 }?.second
+    @Synchronized fun put(id: String, l: List<Prog>) { map[id] = System.currentTimeMillis() to l }
 }
 
 fun Item.json(): JSONObject = JSONObject().put("k", kind.name).put("id", id).put("n", name).put("i", img).put("e", ext).put("r", rating).put("u", url)
