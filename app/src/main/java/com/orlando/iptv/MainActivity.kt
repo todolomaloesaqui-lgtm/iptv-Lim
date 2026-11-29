@@ -9,7 +9,12 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.widget.Toast
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -87,9 +92,19 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onUserLeaveHint() {
-        if (AppState.playing && Build.VERSION.SDK_INT >= 26) {
+        if (Playback.current != null && Build.VERSION.SDK_INT >= 26) {
             enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build())
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!AppState.inPip) Playback.exo?.playWhenReady = false
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) Playback.stop()
+        super.onDestroy()
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
@@ -106,30 +121,56 @@ fun Modifier.focusBorder(): Modifier {
 
 @Composable
 fun App() {
+    val ctx = LocalContext.current
+    val act = ctx as? Activity
     val cfg = LocalConfiguration.current
     val tv = (cfg.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
     val wide = tv || cfg.screenWidthDp >= 840
+    val landscapePhone = !wide && cfg.screenWidthDp > cfg.screenHeightDp
     var src by remember { mutableStateOf(Store.loadSource()) }
-    var play by remember { mutableStateOf<Play?>(null) }
     var detail by remember { mutableStateOf<Item?>(null) }
     var multi by remember { mutableStateOf(false) }
-    BackHandler(enabled = play != null || detail != null || multi) { if (play != null) play = null else if (detail != null) detail = null else multi = false }
+    val cur = Playback.current
+    val fsNow = cur != null && (Playback.fs || (landscapePhone && Playback.expanded))
+    SideEffect { Playback.src = src }
+    LaunchedEffect(cur != null) { if (cur != null) while (true) { delay(5000); Playback.saveHist() } }
+    LaunchedEffect(Playback.fs) {
+        act?.requestedOrientation = if (Playback.fs) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+    BackHandler(enabled = Playback.fs || Playback.expanded || detail != null || multi) {
+        if (Playback.fs) Playback.fs = false
+        else if (Playback.expanded) Playback.collapse()
+        else if (detail != null) detail = null
+        else multi = false
+    }
     CompositionLocalProvider(LocalWide provides wide) {
         Surface(Modifier.fillMaxSize(), color = BG, contentColor = Color.White) {
             val s = src
-            val p = play
             val d = detail
-            if (s == null) {
-                Login { src = it }
-            } else if (p != null) {
-                Player(p, s)
-            } else if (multi) {
-                Multiview(s) { multi = false }
-            } else if (d != null) {
-                DetailScreen(s, d, { detail = null }) { play = it }
-            } else {
-                Home(s, { i -> if (i.kind == Kind.LIVE) play = Play(listOf(s.url(i)), listOf(i.name), 0, i, live = true) else detail = i }, { play = it }, { multi = true }) {
-                    Store.logout(); src = null
+            val vodMedia = if (cur != null && Playback.expanded && !cur.live) cur.item else null
+            val dm = vodMedia ?: d
+            val liveOpen = cur != null && cur.live && Playback.expanded
+            Box(Modifier.fillMaxSize()) {
+                if (s == null) {
+                    Login { src = it }
+                } else if (cur != null && (AppState.inPip || fsNow)) {
+                    if (AppState.inPip) PlayerSurface(Modifier.fillMaxSize().background(Color.Black), controller = false) else FullscreenView()
+                } else if (multi) {
+                    Multiview(s) { multi = false }
+                } else if (dm != null && !liveOpen) {
+                    DetailScreen(s, dm) { if (Playback.expanded) Playback.collapse() else detail = null }
+                } else if (cur != null && Playback.expanded && !cur.live) {
+                    GenericExpanded()
+                } else {
+                    Home(
+                        s,
+                        { i -> if (i.kind == Kind.LIVE) Playback.start(ctx, Play(listOf(s.url(i)), listOf(i.name), 0, i, live = true)) else detail = i },
+                        { Playback.start(ctx, it) },
+                        { Playback.stop(); multi = true }
+                    ) { Playback.stop(); Store.logout(); Nav.reset(); src = null }
+                }
+                if (s != null && cur != null && !Playback.expanded && !AppState.inPip && !fsNow && !multi) {
+                    MiniPlayer { if (cur.live) detail = null; Playback.expanded = true }
                 }
             }
         }
@@ -188,30 +229,32 @@ fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: (
         value = withContext(Dispatchers.IO) { runCatching { (src as? M3u)?.hasSeries() ?: true }.getOrDefault(false) }
     }
     val sections = Section.values().filter { hasSeries || it != Section.SERIES }
-    var sec by remember { mutableStateOf(Section.LIVE) }
-    var searching by remember { mutableStateOf(false) }
-    BackHandler(enabled = searching) { searching = false }
+    val liveOpen = Playback.expanded && Playback.current?.live == true
+    BackHandler(enabled = Nav.searching) { Nav.searching = false }
+    LaunchedEffect(Playback.expanded, Playback.current) {
+        if (Playback.expanded && Playback.current?.live == true) { Nav.sec = Section.LIVE; Nav.searching = false }
+    }
     val content: @Composable () -> Unit = {
-        if (searching) Search(src, onOpen) { searching = false }
-        else when (sec) {
+        if (Nav.searching) Search(src, onOpen) { Nav.searching = false }
+        else when (Nav.sec) {
             Section.LIVE -> LiveScreen(src, onMulti)
             Section.DOWNLOADS -> Downloads(onPlay)
             Section.SETTINGS -> SettingsScreen(onLogout)
-            else -> Shelf(src, sec.kind(), onOpen, onPlay) { searching = true }
+            else -> Shelf(src, Nav.sec.kind(), onOpen, onPlay) { Nav.searching = true }
         }
     }
     if (LocalWide.current) {
         Row(Modifier.fillMaxSize()) {
             NavigationRail(containerColor = Color(0xFF0F1224)) {
                 Spacer(Modifier.height(24.dp))
-                sections.forEach { t -> NavigationRailItem(selected = sec == t, onClick = { sec = t; searching = false }, icon = { Text(t.icon) }, label = { Text(t.label) }) }
+                sections.forEach { t -> NavigationRailItem(selected = Nav.sec == t, onClick = { Nav.sec = t; Nav.searching = false }, icon = { Text(t.icon) }, label = { Text(t.label) }) }
             }
             Box(Modifier.weight(1f)) { content() }
         }
     } else {
         Box(Modifier.fillMaxSize()) {
             content()
-            if (!AppState.liveSplit) FloatingNav(sections, sec) { sec = it; searching = false }
+            if (!liveOpen) FloatingNav(sections, Nav.sec) { Nav.sec = it; Nav.searching = false }
         }
     }
 }
@@ -276,15 +319,8 @@ fun left(p: Prog, nowSec: Long): String {
 @Composable
 fun LiveScreen(src: Source, onMulti: () -> Unit) {
     val ctx = LocalContext.current
-    val act = ctx as? Activity
-    var catId by remember { mutableStateOf<String?>(null) }
     var showCats by remember { mutableStateOf(false) }
-    var searching by remember { mutableStateOf(false) }
-    var q by remember { mutableStateOf("") }
-    var az by remember { mutableStateOf(false) }
-    var sel by remember { mutableStateOf<Item?>(null) }
-    var guide by remember { mutableStateOf(false) }
-    var fs by remember { mutableStateOf(false) }
+    val catId = Nav.liveCat
     val cats by produceState<List<Category>>(emptyList()) {
         value = withContext(Dispatchers.IO) { runCatching { src.categories(Kind.LIVE) }.getOrDefault(emptyList()) }
     }
@@ -297,52 +333,19 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
     }
     val base = if (catId == "FAV") Store.favs.filter { it.kind == Kind.LIVE } else loaded
     val shown = base?.let { l ->
-        val f = if (q.isBlank()) l else l.filter { q.trim().lowercase() in it.name.lowercase() }
-        if (az) f.sortedBy { it.name.lowercase() } else f
+        val f = if (Nav.liveQuery.isBlank()) l else l.filter { Nav.liveQuery.trim().lowercase() in it.name.lowercase() }
+        if (Nav.liveAz) f.sortedBy { it.name.lowercase() } else f
     }
+    SideEffect { if (shown != null) Playback.channels = shown }
     val catName = when (catId) { null -> "Todos los canales"; "FAV" -> "Favoritos"; else -> cats.firstOrNull { it.id == catId }?.name ?: "Canales" }
-
-    val exo = remember {
-        ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(Dl.http())).build().apply { playWhenReady = true }
-    }
-    DisposableEffect(Unit) {
-        onDispose {
-            exo.release(); AppState.playing = false; AppState.liveSplit = false
-            act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
-    }
-    LaunchedEffect(sel) {
-        val s0 = sel
-        AppState.liveSplit = s0 != null
-        AppState.playing = s0 != null
-        if (s0 != null) { exo.setMediaItem(MediaItem.fromUri(src.url(s0))); exo.prepare(); exo.playWhenReady = true } else exo.stop()
-    }
-    LaunchedEffect(fs) { act?.requestedOrientation = if (fs) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
-    BackHandler(enabled = sel != null) { if (fs) fs = false else { sel = null; guide = false } }
-
-    val playerView: @Composable () -> Unit = {
-        AndroidView(
-            factory = { c ->
-                PlayerView(c).apply {
-                    player = exo
-                    keepScreenOn = true
-                    setFullscreenButtonClickListener { fs = !fs }
-                }
-            },
-            update = { it.useController = !AppState.inPip },
-            modifier = Modifier.fillMaxSize()
-        )
-    }
-
-    val s = sel
-    if (s != null && (fs || AppState.inPip)) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) { playerView() }
-        return
-    }
+    val cur = Playback.current
+    val s: Item? = if (Playback.expanded && cur != null && cur.live) cur.item else null
+    BackHandler(enabled = s != null) { if (Playback.fs) Playback.fs = false else { Playback.collapse(); Nav.guide = false } }
     val sh = shown
+    fun play(c: Item) = Playback.start(ctx, Play(listOf(src.url(c)), listOf(c.name), 0, c, live = true))
     Column(Modifier.fillMaxSize()) {
         if (s != null) {
-            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) { playerView() }
+            VideoArea(onCollapse = { Playback.collapse(); Nav.guide = false })
             val num = (sh?.indexOfFirst { it.id == s.id } ?: -1) + 1
             Row(Modifier.fillMaxWidth().background(Color(0xFF1B1B1F)).padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (num > 0) {
@@ -364,16 +367,16 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
                     }.padding(8.dp)
                 )
                 Row(Modifier.background(Color(0xFF26262B), RoundedCornerShape(24.dp)).padding(4.dp)) {
-                    ToggleIcon("📺", !guide) { guide = false }
-                    ToggleIcon("🗓️", guide) { guide = true }
+                    ToggleIcon("📺", !Nav.guide) { Nav.guide = false }
+                    ToggleIcon("🗓️", Nav.guide) { Nav.guide = true }
                 }
             }
         } else {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 RoundBtn("☰") { showCats = true }
                 Spacer(Modifier.width(12.dp))
-                if (searching) {
-                    OutlinedTextField(q, { q = it }, singleLine = true, placeholder = { Text("Buscar canal") }, modifier = Modifier.weight(1f))
+                if (Nav.liveSearch) {
+                    OutlinedTextField(Nav.liveQuery, { Nav.liveQuery = it }, singleLine = true, placeholder = { Text("Buscar canal") }, modifier = Modifier.weight(1f))
                 } else {
                     Column(Modifier.weight(1f)) {
                         Text(catName, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -381,23 +384,23 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                RoundBtn("🔍") { searching = !searching; if (!searching) q = "" }
+                RoundBtn("🔍") { Nav.liveSearch = !Nav.liveSearch; if (!Nav.liveSearch) Nav.liveQuery = "" }
                 Spacer(Modifier.width(8.dp))
-                RoundBtn("⇅") { az = !az }
+                RoundBtn("⇅") { Nav.liveAz = !Nav.liveAz }
                 if (Store.mv.isNotEmpty()) { Spacer(Modifier.width(8.dp)); RoundBtn("▦") { onMulti() } }
             }
         }
-        if (guide && s != null) {
+        if (Nav.guide && s != null) {
             GuideList(src, s, Modifier.weight(1f))
         } else if (sh == null) {
             Box(Modifier.fillMaxWidth().weight(1f), Alignment.Center) { CircularProgressIndicator(color = ORANGE) }
         } else if (sh.isEmpty()) {
             Text("No hay canales.", color = GRAY, modifier = Modifier.padding(16.dp))
         } else {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = Nav.listState("LIVE")) {
                 itemsIndexed(sh) { idx, c ->
-                    if (s == null) ChannelCard(src, c, idx + 1) { sel = c }
-                    else ChannelCompact(c, c.id == s.id) { sel = c }
+                    if (s == null) ChannelCard(src, c, idx + 1) { play(c) }
+                    else ChannelCompact(c, c.id == s.id) { play(c) }
                 }
                 item { Spacer(Modifier.height(100.dp)) }
             }
@@ -410,9 +413,9 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
             title = { Text("Categorías") },
             text = {
                 LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                    item { CatRow("Todos los canales", catId == null) { catId = null; showCats = false } }
-                    item { CatRow("Favoritos", catId == "FAV") { catId = "FAV"; showCats = false } }
-                    items(cats) { c -> CatRow(c.name, catId == c.id) { catId = c.id; showCats = false } }
+                    item { CatRow("Todos los canales", catId == null) { Nav.liveCat = null; showCats = false } }
+                    item { CatRow("Favoritos", catId == "FAV") { Nav.liveCat = "FAV"; showCats = false } }
+                    items(cats) { c -> CatRow(c.name, catId == c.id) { Nav.liveCat = c.id; showCats = false } }
                 }
             }
         )
@@ -528,7 +531,7 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
     val hiddenCount = Store.hidden.count { it.startsWith("${kind.name}|") }
     val resume = Store.hist.filter { it.item.kind == kind }
     val favs = Store.favs.filter { it.kind == kind }
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), state = Nav.listState(kind.name)) {
         item {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(APP_NAME.uppercase(), fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp, color = BLUE)
@@ -638,8 +641,10 @@ fun Poster(media: Item, onOpen: (Item) -> Unit) {
 }
 
 @Composable
-fun DetailScreen(src: Source, media: Item, onBack: () -> Unit, onPlay: (Play) -> Unit) {
+fun DetailScreen(src: Source, media: Item, onBack: () -> Unit) {
     val ctx = LocalContext.current
+    val curP = Playback.current
+    val playingHere = Playback.expanded && curP != null && !curP.live && curP.item?.id == media.id && curP.item?.kind == media.kind
     val info by produceState<Detail?>(null, media.id) {
         value = withContext(Dispatchers.IO) { runCatching { src.detail(media) }.getOrDefault(Detail("", emptyList())) }
     }
@@ -649,8 +654,10 @@ fun DetailScreen(src: Source, media: Item, onBack: () -> Unit, onPlay: (Play) ->
         Dl.download(ctx, url, title)
         Toast.makeText(ctx, "Descargando: $title", Toast.LENGTH_SHORT).show()
     }
-    LazyColumn(Modifier.fillMaxSize()) {
-        item {
+    Column(Modifier.fillMaxSize()) {
+    if (playingHere) VideoArea(onCollapse = onBack)
+    LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+        if (!playingHere) item {
             Box(Modifier.fillMaxWidth().height(380.dp)) {
                 AsyncImage(model = media.img, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.4f to Color.Transparent, 1f to BG)))
@@ -664,7 +671,7 @@ fun DetailScreen(src: Source, media: Item, onBack: () -> Unit, onPlay: (Play) ->
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (media.kind == Kind.MOVIE) {
-                        Button(onClick = { onPlay(Play(listOf(src.url(media)), listOf(media.name), 0, media)) }, modifier = Modifier.height(48.dp)) { Text("▶  REPRODUCIR", fontWeight = FontWeight.Bold) }
+                        Button(onClick = { Playback.start(ctx, Play(listOf(src.url(media)), listOf(media.name), 0, media)) }, modifier = Modifier.height(48.dp)) { Text("▶  REPRODUCIR", fontWeight = FontWeight.Bold) }
                         OutlinedButton(onClick = { download(src.url(media), media.name) }, modifier = Modifier.height(48.dp)) { Text("⬇ Descargar") }
                     }
                     OutlinedButton(onClick = { Store.toggleFav(media) }, modifier = Modifier.height(48.dp)) { Text(if (fav) "♥" else "♡") }
@@ -678,15 +685,16 @@ fun DetailScreen(src: Source, media: Item, onBack: () -> Unit, onPlay: (Play) ->
             items(list) { e ->
                 Row(
                     Modifier.fillMaxWidth().focusBorder().clickable {
-                        onPlay(Play(eps.map { src.episodeUrl(it) }, eps.map { "T${it.season}·E${it.num} ${it.title}" }, eps.indexOf(e), media))
+                        Playback.start(ctx, Play(eps.map { src.episodeUrl(it) }, eps.map { "T${it.season}·E${it.num} ${it.title}" }, eps.indexOf(e), media))
                     }.padding(start = 16.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("${e.num}. ${e.title}", color = GRAY, modifier = Modifier.weight(1f))
+                    Text("${e.num}. ${e.title}", color = if (playingHere && Playback.title == "T${e.season}·E${e.num} ${e.title}") ORANGE else GRAY, modifier = Modifier.weight(1f))
                     TextButton(onClick = { download(src.episodeUrl(e), "${media.name} T${e.season}E${e.num}") }) { Text("⬇") }
                 }
             }
         }
+    }
     }
 }
 
@@ -733,88 +741,8 @@ fun Downloads(onPlay: (Play) -> Unit) {
 fun hm(sec: Long): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(sec * 1000))
 
 @Composable
-fun Player(p: Play, src: Source) {
-    val ctx = LocalContext.current
-    val exo = remember(p) {
-        ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(Dl.cacheFactory(ctx))).build().apply {
-            trackSelectionParameters = trackSelectionParameters.buildUpon().setPreferredAudioLanguage("es").setPreferredTextLanguage("es").build()
-            setMediaItems(
-                p.urls.mapIndexed { i, u -> MediaItem.Builder().setUri(u).setMediaMetadata(MediaMetadata.Builder().setTitle(p.titles.getOrElse(i) { "" }).build()).build() },
-                p.index, p.startMs
-            )
-            prepare()
-            playWhenReady = true
-        }
-    }
-    fun save() {
-        if (p.live) return
-        val item = p.item ?: return
-        val cur = exo.currentMediaItem ?: return
-        val dur = exo.duration
-        if (dur <= 0) return
-        Store.putHist(Hist(item, cur.localConfiguration?.uri.toString(), cur.mediaMetadata.title?.toString() ?: item.name, exo.currentPosition, dur))
-    }
-    val progs by produceState(emptyList<Prog>(), p) {
-        val ch = p.item
-        value = if (p.live && ch != null) withContext(Dispatchers.IO) { runCatching { src.epg(ch) }.getOrDefault(emptyList()) } else emptyList()
-    }
-    var info by remember { mutableStateOf(true) }
-    LaunchedEffect(progs) { info = true; delay(8000); info = false }
-    DisposableEffect(exo) {
-        AppState.playing = true
-        val act = ctx as? Activity
-        act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        onDispose {
-            save(); exo.release(); AppState.playing = false
-            act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
-    }
-    LaunchedEffect(exo) { while (true) { delay(5000); save() } }
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(
-            factory = { c ->
-                PlayerView(c).apply {
-                    player = exo
-                    keepScreenOn = true
-                    setShowSubtitleButton(true)
-                    setShowNextButton(!p.live)
-                    setShowPreviousButton(!p.live)
-                    setRepeatToggleModes(RepeatModeUtil.REPEAT_TOGGLE_MODE_ONE or RepeatModeUtil.REPEAT_TOGGLE_MODE_ALL)
-                }
-            },
-            update = { it.useController = !AppState.inPip },
-            modifier = Modifier.fillMaxSize()
-        )
-        val now = progs.firstOrNull()
-        val next = progs.getOrNull(1)
-        if (p.live && !AppState.inPip) {
-            if (info && now != null) {
-                Column(Modifier.align(Alignment.TopStart).padding(16.dp).background(Color(0x99000000), RoundedCornerShape(8.dp)).padding(10.dp)) {
-                    Text("Ahora · ${hm(now.start)}–${hm(now.stop)}", color = GRAY, fontSize = 11.sp)
-                    Text(now.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    if (next != null) Text("Luego · ${hm(next.start)} ${next.title}", color = GRAY, fontSize = 12.sp, maxLines = 1)
-                }
-            }
-            TextButton(
-                onClick = {
-                    val ch = p.item
-                    val msg = when {
-                        ch == null -> ""
-                        Store.mv.any { it.id == ch.id } -> "Ya está en Multiview"
-                        Store.mv.size >= 4 -> "Multiview admite hasta 4 canales"
-                        else -> { Store.mv.add(ch); "Añadido a Multiview (${Store.mv.size}/4)" }
-                    }
-                    if (msg.isNotEmpty()) Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
-                },
-                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
-            ) { Text("＋ Multiview", color = Color.White.copy(alpha = 0.7f)) }
-        }
-    }
-}
-
-@Composable
 fun Search(src: Source, onOpen: (Item) -> Unit, onClose: () -> Unit) {
-    var q by remember { mutableStateOf("") }
+    val q = Nav.searchQ
     var res by remember { mutableStateOf<List<Item>?>(null) }
     var busy by remember { mutableStateOf(false) }
     val cols = (LocalConfiguration.current.screenWidthDp / (if (LocalWide.current) 160 else 130)).coerceAtLeast(2)
@@ -835,7 +763,7 @@ fun Search(src: Source, onOpen: (Item) -> Unit, onClose: () -> Unit) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onClose) { Text("←", color = Color.White, fontSize = 20.sp) }
-                OutlinedTextField(q, { q = it }, label = { Text("Buscar películas, series y canales") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(q, { Nav.searchQ = it }, label = { Text("Buscar películas, series y canales") }, singleLine = true, modifier = Modifier.weight(1f))
             }
         }
         if (busy) item { Text("Buscando...", color = GRAY) }
@@ -884,7 +812,7 @@ fun Multiview(src: Source, onBack: () -> Unit) {
 fun Tile(url: String, name: String, active: Boolean, onClick: () -> Unit, onRemove: () -> Unit, modifier: Modifier) {
     val ctx = LocalContext.current
     val exo = remember(url) {
-        ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(Dl.http())).build().apply {
+        ExoPlayer.Builder(ctx, DefaultRenderersFactory(ctx).setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)).setMediaSourceFactory(DefaultMediaSourceFactory(Dl.http())).build().apply {
             setMediaItem(MediaItem.fromUri(url)); prepare(); playWhenReady = true
         }
     }
@@ -894,5 +822,114 @@ fun Tile(url: String, name: String, active: Boolean, onClick: () -> Unit, onRemo
         AndroidView(factory = { c -> PlayerView(c).apply { player = exo; useController = false } }, modifier = Modifier.fillMaxSize())
         Box(Modifier.fillMaxSize().combinedClickable(onClick = onClick, onLongClick = onRemove))
         Text(name, color = Color.White, fontSize = 12.sp, maxLines = 1, modifier = Modifier.align(Alignment.BottomStart).background(Color(0x99000000)).padding(horizontal = 6.dp, vertical = 2.dp))
+    }
+}
+
+
+@Composable
+fun PlayerSurface(modifier: Modifier, controller: Boolean = true, swipe: Boolean = false) {
+    val ctx = LocalContext.current
+    val e = Playback.exo ?: Playback.player(ctx)
+    AndroidView(
+        factory = { c ->
+            val live = Playback.current?.live == true
+            val det = GestureDetector(c, object : GestureDetector.SimpleOnGestureListener() {
+                override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+                    if (e1 == null) return false
+                    val dy = e2.y - e1.y
+                    val dx = e2.x - e1.x
+                    if (Math.abs(dy) > 120 && Math.abs(dy) > Math.abs(dx) * 1.5f && Math.abs(velocityY) > 300) {
+                        Playback.zap(c, if (dy > 0) 1 else -1)
+                        return true
+                    }
+                    return false
+                }
+            })
+            PlayerView(c).apply {
+                player = e
+                keepScreenOn = true
+                setShowSubtitleButton(true)
+                setShowNextButton(!live)
+                setShowPreviousButton(!live)
+                setRepeatToggleModes(RepeatModeUtil.REPEAT_TOGGLE_MODE_ONE or RepeatModeUtil.REPEAT_TOGGLE_MODE_ALL)
+                setFullscreenButtonClickListener { Playback.fs = !Playback.fs }
+                if (swipe && live) setOnTouchListener { _, ev -> det.onTouchEvent(ev) }
+            }
+        },
+        update = { it.useController = controller && !AppState.inPip; it.player = e },
+        modifier = modifier
+    )
+}
+
+@Composable
+fun BoxScope.VideoOverlays() {
+    val b = Playback.banner
+    LaunchedEffect(b) { if (b.isNotEmpty()) { delay(2500); Playback.banner = "" } }
+    if (b.isNotEmpty()) {
+        Text(b, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 20.dp).background(Color(0x99000000), RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 6.dp))
+    }
+    val n = Playback.note
+    if (n.isNotEmpty()) {
+        Text(n, color = Color(0xFFFFB74D), fontSize = 12.sp,
+            modifier = Modifier.align(Alignment.BottomStart).padding(8.dp).background(Color(0xAA000000), RoundedCornerShape(6.dp)).padding(6.dp))
+    }
+}
+
+@Composable
+fun VideoArea(onCollapse: () -> Unit) {
+    var drag by remember { mutableStateOf(0f) }
+    Column(Modifier.fillMaxWidth().background(Color.Black)) {
+        Row(
+            Modifier.fillMaxWidth().height(36.dp)
+                .pointerInput(Unit) { detectVerticalDragGestures(onDragEnd = { if (drag > 60f) onCollapse(); drag = 0f }) { _, dy -> drag += dy } }
+                .clickable(onClick = onCollapse),
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
+        ) { Text("⌄", color = GRAY, fontSize = 22.sp) }
+        Box(Modifier.fillMaxWidth(), Alignment.Center) {
+            Box(Modifier.widthIn(max = 680.dp).fillMaxWidth().aspectRatio(16f / 9f)) {
+                PlayerSurface(Modifier.fillMaxSize(), swipe = true)
+                VideoOverlays()
+            }
+        }
+    }
+}
+
+@Composable
+fun FullscreenView() {
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        PlayerSurface(Modifier.fillMaxSize(), swipe = true)
+        VideoOverlays()
+    }
+}
+
+@Composable
+fun MiniPlayer(onExpand: () -> Unit) {
+    val e = Playback.exo ?: return
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
+        Box(
+            Modifier.padding(end = 16.dp, bottom = if (LocalWide.current) 16.dp else 96.dp).width(210.dp).aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(14.dp)).background(Color.Black).border(1.dp, Color(0xFF2A2A30), RoundedCornerShape(14.dp))
+        ) {
+            PlayerSurface(Modifier.fillMaxSize(), controller = false)
+            Box(Modifier.fillMaxSize().clickable(onClick = onExpand))
+            Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0x99000000)).padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(Playback.title, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(if (Playback.playing) "⏸" else "▶", color = Color.White, modifier = Modifier.clickable { e.playWhenReady = !e.playWhenReady }.padding(8.dp))
+                Text("✕", color = Color.White, modifier = Modifier.clickable { Playback.stop() }.padding(8.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun GenericExpanded() {
+    Column(Modifier.fillMaxSize()) {
+        VideoArea(onCollapse = { Playback.collapse() })
+        Column(Modifier.padding(16.dp)) {
+            Text(Playback.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(16.dp))
+            OutlinedButton(onClick = { Playback.stop() }) { Text("Cerrar reproducción") }
+        }
     }
 }

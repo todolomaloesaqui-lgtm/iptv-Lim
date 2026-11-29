@@ -41,12 +41,17 @@ class Xtream(raw: String, val user: String, val pass: String) : Source {
 
     override fun login(): Boolean = JSONObject(get(null)).optJSONObject("user_info")?.optString("auth") == "1"
 
-    override fun categories(kind: Kind): List<Category> {
+    private val catCache = HashMap<Kind, List<Category>>()
+    private val itemCache = HashMap<String, List<Item>>()
+    @Synchronized override fun categories(kind: Kind): List<Category> = catCache.getOrPut(kind) { fetchCategories(kind) }
+    @Synchronized override fun items(kind: Kind, cat: String): List<Item> = itemCache.getOrPut("$kind|$cat") { fetchItems(kind, cat) }
+
+    private fun fetchCategories(kind: Kind): List<Category> {
         val a = JSONArray(get(when (kind) { Kind.MOVIE -> "get_vod_categories"; Kind.SERIES -> "get_series_categories"; Kind.LIVE -> "get_live_categories" }))
         return (0 until a.length()).map { val o = a.getJSONObject(it); Category(o.optString("category_id"), o.optString("category_name")) }
     }
 
-    override fun items(kind: Kind, cat: String): List<Item> {
+    private fun fetchItems(kind: Kind, cat: String): List<Item> {
         val action = when (kind) { Kind.MOVIE -> "get_vod_streams"; Kind.SERIES -> "get_series"; Kind.LIVE -> "get_live_streams" }
         val a = JSONArray(if (cat.isEmpty()) get(action) else get(action, "category_id" to cat))
         return (0 until a.length()).map {
