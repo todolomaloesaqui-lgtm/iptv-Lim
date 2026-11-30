@@ -11,7 +11,11 @@ import android.os.Bundle
 import android.util.Rational
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.lazy.rememberLazyListState
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
@@ -171,8 +175,9 @@ fun App() {
             }
         }
     }
-    BackHandler(enabled = Playback.fs || Playback.expanded || detail != null || multi) {
-        if (Playback.fs) Playback.fs = false
+    BackHandler(enabled = Playback.chanList || Playback.fs || Playback.expanded || detail != null || multi) {
+        if (Playback.chanList) Playback.chanList = false
+        else if (Playback.fs) Playback.fs = false
         else if (Playback.expanded) Playback.collapse()
         else if (detail != null) detail = null
         else multi = false
@@ -289,7 +294,8 @@ fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: (
         val conn = remember {
             object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                    if (Nav.navExpanded && (Math.abs(available.x) > 2f || Math.abs(available.y) > 2f)) Nav.navExpanded = false
+                    if (available.y > 2f) { if (!Nav.navExpanded) Nav.navExpanded = true }
+                    else if (available.y < -2f || Math.abs(available.x) > 6f) { if (Nav.navExpanded) Nav.navExpanded = false }
                     return Offset.Zero
                 }
             }
@@ -304,9 +310,13 @@ fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: (
 @Composable
 fun FloatingNav(sections: List<Section>, sel: Section, onSel: (Section) -> Unit) {
     val expanded = Nav.navExpanded
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+    val screenW = LocalConfiguration.current.screenWidthDp
+    val fullW = sections.size * 62 + 16
+    val target = if (expanded) ((screenW - fullW) / 2).coerceAtLeast(8) else 16
+    val start by animateDpAsState(target.dp, label = "navStart")
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomStart) {
         Row(
-            Modifier.padding(bottom = 12.dp).navigationBarsPadding()
+            Modifier.padding(start = start, bottom = 12.dp).navigationBarsPadding()
                 .clip(RoundedCornerShape(36.dp)).background(Color(0xEE15151A)).border(1.dp, Color(0xFF2A2A30), RoundedCornerShape(36.dp)).padding(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -387,12 +397,32 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
     }
     SideEffect { if (shown != null) Playback.channels = shown }
     val catName = when (catId) { null -> "Todos los canales"; "FAV" -> "Favoritos"; else -> cats.firstOrNull { it.id == catId }?.name ?: "Canales" }
+    val order = listOf<String?>(null, "FAV") + cats.map { it.id }
+    var acc by remember { mutableStateOf(0f) }
+    fun goCat(d: Int) {
+        val n = order.indexOf(catId).coerceAtLeast(0) + d
+        if (n in order.indices) {
+            Nav.liveCat = order[n]
+            if (Playback.expanded) {
+                val c = order[n]
+                val nm = when (c) { null -> "Todos los canales"; "FAV" -> "Favoritos"; else -> cats.firstOrNull { it.id == c }?.name ?: "" }
+                Toast.makeText(ctx, nm, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     val cur = Playback.current
     val s: Item? = if (Playback.expanded && cur != null && cur.live) cur.item else null
     BackHandler(enabled = s != null) { if (Playback.fs) Playback.fs = false else { Playback.collapse(); Nav.guide = false } }
     val sh = shown
     fun play(c: Item) = Playback.start(ctx, Play(listOf(src.url(c)), listOf(c.name), 0, c, live = true))
-    Column(Modifier.fillMaxSize()) {
+    Column(
+        Modifier.fillMaxSize().pointerInput(catId, order.size) {
+            detectHorizontalDragGestures(
+                onDragEnd = { if (acc < -80f) goCat(1) else if (acc > 80f) goCat(-1); acc = 0f },
+                onDragCancel = { acc = 0f }
+            ) { _, dx -> acc += dx }
+        }
+    ) {
         if (s != null) {
             VideoArea(onCollapse = { Playback.collapse(); Nav.guide = false })
             val num = (sh?.indexOfFirst { it.id == s.id } ?: -1) + 1
@@ -439,6 +469,7 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
                 if (Store.mv.isNotEmpty()) { Spacer(Modifier.width(8.dp)); RoundBtn("▦") { onMulti() } }
             }
         }
+        if (s == null && cats.isNotEmpty()) ChipBar(listOf("Todos", "Favoritos") + cats.map { it.name }, order.indexOf(catId).coerceAtLeast(0)) { Nav.liveCat = order[it] }
         if (Nav.guide && s != null) {
             GuideList(src, s, Modifier.weight(1f))
         } else if (sh == null) {
@@ -570,37 +601,86 @@ fun GuideList(src: Source, c: Item, modifier: Modifier) {
 }
 
 @Composable
+fun ChipBar(names: List<String>, selIndex: Int, onPick: (Int) -> Unit) {
+    val st = rememberLazyListState()
+    LaunchedEffect(selIndex) { st.animateScrollToItem(selIndex.coerceAtLeast(0)) }
+    LazyRow(state = st, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+        itemsIndexed(names) { i, n ->
+            val on = i == selIndex
+            Text(
+                n, color = if (on) Color.White else GRAY, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1,
+                modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) BLUE else Color(0xFF1B1B1F)).clickable { onPick(i) }.padding(horizontal = 14.dp, vertical = 8.dp)
+            )
+        }
+    }
+}
+
+@Composable
 fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onSearch: () -> Unit) {
     val ctx = LocalContext.current
+    val cfg = LocalConfiguration.current
     val cats by produceState<List<Category>?>(null, kind) {
         value = null
         value = withContext(Dispatchers.IO) { runCatching { src.categories(kind) }.getOrDefault(emptyList()) }
     }
     val list = cats?.filter { "${kind.name}|${it.id}" !in Store.hidden }
     val hiddenCount = Store.hidden.count { it.startsWith("${kind.name}|") }
+    val sel = Nav.shelfCats[kind.name] ?: ""
+    val chosen = list?.firstOrNull { it.id == sel }
+    val order = listOf("") + (list?.map { it.id } ?: emptyList())
+    val selIdx = if (chosen == null) 0 else order.indexOf(chosen.id).coerceAtLeast(0)
+    fun go(d: Int) {
+        val n = selIdx + d
+        if (n in order.indices) Nav.shelfCats[kind.name] = order[n]
+    }
+    var acc by remember { mutableStateOf(0f) }
+    val grid by produceState<List<Item>?>(null, chosen?.id) {
+        value = null
+        val c = chosen
+        if (c != null) value = withContext(Dispatchers.IO) { runCatching { src.items(kind, c.id) }.getOrDefault(emptyList()) }
+    }
     val resume = Store.hist.filter { it.item.kind == kind }
     val favs = Store.favs.filter { it.kind == kind }
-    LazyColumn(Modifier.fillMaxSize(), state = Nav.listState(kind.name)) {
-        item {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(APP_NAME.uppercase(), fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp, color = BLUE)
-                RoundBtn("🔍", onSearch)
+    val pw = if (LocalWide.current) 156 else 120
+    val cols = ((cfg.screenWidthDp - 32) / (pw + 10)).coerceAtLeast(2)
+    Column(
+        Modifier.fillMaxSize().pointerInput(selIdx, order.size) {
+            detectHorizontalDragGestures(
+                onDragEnd = { if (acc < -80f) go(1) else if (acc > 80f) go(-1); acc = 0f },
+                onDragCancel = { acc = 0f }
+            ) { _, dx -> acc += dx }
+        }
+    ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(APP_NAME.uppercase(), fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp, color = BLUE)
+            RoundBtn("🔍", onSearch)
+        }
+        if (list != null && list.isNotEmpty()) ChipBar(listOf("Todas") + list.map { it.name }, selIdx) { Nav.shelfCats[kind.name] = order[it] }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = Nav.listState("${kind.name}|${chosen?.id ?: ""}")) {
+            if (chosen == null) {
+                if (resume.isNotEmpty()) item { ResumeRow(resume, onPlay) }
+                if (favs.isNotEmpty()) item { ItemRow("Mis favoritos", favs, onOpen) }
+                if (list == null) item { Box(Modifier.fillMaxWidth().height(240.dp), Alignment.Center) { CircularProgressIndicator() } }
+                else if (list.isEmpty()) item { Text("No hay contenido en esta sección.", color = GRAY, modifier = Modifier.padding(16.dp)) }
+                else itemsIndexed(list) { idx, c ->
+                    CategoryRow(src, kind, c, idx == 0, onOpen) {
+                        Store.hide("${kind.name}|${c.id}")
+                        Toast.makeText(ctx, "Categoría oculta", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                if (hiddenCount > 0) item {
+                    TextButton(onClick = { Store.unhide("${kind.name}|") }, modifier = Modifier.padding(8.dp)) { Text("Mostrar $hiddenCount categorías ocultas", color = GRAY) }
+                }
+            } else {
+                val g = grid
+                if (g == null) item { Box(Modifier.fillMaxWidth().height(240.dp), Alignment.Center) { CircularProgressIndicator() } }
+                else if (g.isEmpty()) item { Text("Esta categoría está vacía.", color = GRAY, modifier = Modifier.padding(16.dp)) }
+                else items(g.chunked(cols)) { row ->
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) { row.forEach { Poster(it, onOpen) } }
+                }
             }
+            item { Spacer(Modifier.height(100.dp)) }
         }
-        if (resume.isNotEmpty()) item { ResumeRow(resume, onPlay) }
-        if (favs.isNotEmpty()) item { ItemRow("Mis favoritos", favs, onOpen) }
-        if (list == null) item { Box(Modifier.fillMaxWidth().height(240.dp), Alignment.Center) { CircularProgressIndicator() } }
-        else if (list.isEmpty()) item { Text("No hay contenido en esta sección.", color = GRAY, modifier = Modifier.padding(16.dp)) }
-        else itemsIndexed(list) { idx, c ->
-            CategoryRow(src, kind, c, idx == 0, onOpen) {
-                Store.hide("${kind.name}|${c.id}")
-                Toast.makeText(ctx, "Categoría oculta", Toast.LENGTH_SHORT).show()
-            }
-        }
-        if (hiddenCount > 0) item {
-            TextButton(onClick = { Store.unhide("${kind.name}|") }, modifier = Modifier.padding(8.dp)) { Text("Mostrar $hiddenCount categorías ocultas", color = GRAY) }
-        }
-        item { Spacer(Modifier.height(100.dp)) }
     }
 }
 
@@ -904,6 +984,11 @@ fun PlayerSurface(modifier: Modifier, controller: Boolean = true, swipe: Boolean
                 setRepeatToggleModes(RepeatModeUtil.REPEAT_TOGGLE_MODE_ONE or RepeatModeUtil.REPEAT_TOGGLE_MODE_ALL)
                 setFullscreenButtonClickListener { Playback.fs = !Playback.fs }
                 if (swipe && live) setOnTouchListener { _, ev -> det.onTouchEvent(ev) }
+                if (controller) {
+                    Playback.ctrl = false
+                    setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> Playback.ctrl = v == View.VISIBLE })
+                    post { showController() }
+                }
             }
         },
         update = {
@@ -951,6 +1036,48 @@ fun VideoArea(onCollapse: () -> Unit) {
             Box(Modifier.widthIn(max = 680.dp).fillMaxWidth().aspectRatio(16f / 9f)) {
                 PlayerSurface(Modifier.fillMaxSize(), swipe = true)
                 VideoOverlays()
+                ZapButtons()
+            }
+        }
+    }
+}
+
+@Composable
+fun BoxScope.ZapButtons() {
+    val cur = Playback.current
+    if (cur == null || !cur.live || !Playback.ctrl || Playback.channels.isEmpty()) return
+    val ctx = LocalContext.current
+    Box(Modifier.align(Alignment.CenterStart).padding(start = 12.dp)) { MiniBtn("⏮") { Playback.zap(ctx, -1) } }
+    Box(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp)) { MiniBtn("⏭") { Playback.zap(ctx, 1) } }
+}
+
+@Composable
+fun ChannelPanel(modifier: Modifier) {
+    val ctx = LocalContext.current
+    val list = Playback.channels
+    val curId = Playback.current?.item?.id
+    val idx = list.indexOfFirst { it.id == curId }
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = (idx - 2).coerceAtLeast(0))
+    Column(modifier.fillMaxHeight().width(300.dp).background(Color(0xF2121216))) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Canales", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            TextButton(onClick = { Playback.chanList = false }) { Text("✕", color = GRAY) }
+        }
+        LazyColumn(state = state) {
+            itemsIndexed(list) { i, c ->
+                val on = c.id == curId
+                Row(
+                    Modifier.fillMaxWidth().background(if (on) Color(0xFF26262B) else Color.Transparent)
+                        .clickable { Playback.selectChannel(ctx, c) }.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("${i + 1}", color = GRAY, fontSize = 12.sp, modifier = Modifier.width(30.dp))
+                    AsyncImage(model = c.img, contentDescription = null, contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(CARD))
+                    Spacer(Modifier.width(10.dp))
+                    Text(c.name.uppercase(), color = if (on) ORANGE else Color.White, fontSize = 14.sp,
+                        fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
@@ -958,14 +1085,27 @@ fun VideoArea(onCollapse: () -> Unit) {
 
 @Composable
 fun FullscreenView() {
+    val cur = Playback.current
+    val live = cur != null && cur.live
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         PlayerSurface(Modifier.fillMaxSize(), swipe = true, fullscreen = true)
         VideoOverlays()
-        Text(
-            "⤢ " + RESIZE_LABELS[Playback.resize], color = Color.White, fontSize = 13.sp,
-            modifier = Modifier.align(Alignment.TopEnd).padding(top = 20.dp, end = 16.dp)
-                .background(Color(0x99000000), RoundedCornerShape(20.dp)).clickable { Playback.cycleResize() }.padding(horizontal = 14.dp, vertical = 8.dp)
-        )
+        ZapButtons()
+        if (Playback.ctrl) {
+            Text(
+                "⤢ " + RESIZE_LABELS[Playback.resize], color = Color.White, fontSize = 13.sp,
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = 20.dp, end = 16.dp)
+                    .background(Color(0x99000000), RoundedCornerShape(20.dp)).clickable { Playback.cycleResize() }.padding(horizontal = 14.dp, vertical = 8.dp)
+            )
+            if (live && Playback.channels.isNotEmpty()) {
+                Text(
+                    "☰ Canales", color = Color.White, fontSize = 13.sp,
+                    modifier = Modifier.align(Alignment.TopStart).padding(top = 20.dp, start = 16.dp)
+                        .background(Color(0x99000000), RoundedCornerShape(20.dp)).clickable { Playback.chanList = true }.padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
+        }
+        if (live && Playback.chanList) ChannelPanel(Modifier.align(Alignment.CenterEnd))
     }
 }
 
@@ -990,6 +1130,9 @@ fun MiniPlayer(onExpand: () -> Unit) {
     val e = Playback.exo ?: return
     val ctx = LocalContext.current
     val vis = remember { MutableTransitionState(false).apply { targetState = true } }
+    var show by remember { mutableStateOf(true) }
+    var tick by remember { mutableStateOf(0) }
+    LaunchedEffect(show, tick) { if (show) { delay(3000); show = false } }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
         AnimatedVisibility(
             visibleState = vis,
@@ -1001,17 +1144,21 @@ fun MiniPlayer(onExpand: () -> Unit) {
                     .border(1.dp, Color(0xFF2A2A30), RoundedCornerShape(14.dp))
             ) {
                 PlayerSurface(Modifier.fillMaxSize(), controller = false)
-                Box(Modifier.fillMaxSize().background(Color(0x44000000)).clickable(onClick = onExpand))
-                Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    MiniBtn("⏮") { miniSkip(ctx, -1) }
-                    MiniBtn(if (Playback.playing) "⏸" else "▶", big = true) { e.playWhenReady = !e.playWhenReady }
-                    MiniBtn("⏭") { miniSkip(ctx, 1) }
+                Box(Modifier.fillMaxSize().clickable { if (!show) show = true else onExpand() })
+                AnimatedVisibility(visible = show, modifier = Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
+                    Box(Modifier.fillMaxSize().background(Color(0x55000000))) {
+                        Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            MiniBtn("⏮") { tick++; miniSkip(ctx, -1) }
+                            MiniBtn(if (Playback.playing) "⏸" else "▶", big = true) { tick++; e.playWhenReady = !e.playWhenReady }
+                            MiniBtn("⏭") { tick++; miniSkip(ctx, 1) }
+                        }
+                        Text("✕", color = Color.White, modifier = Modifier.align(Alignment.TopEnd).clickable { Playback.stop() }.padding(10.dp))
+                        Text(
+                            Playback.title, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0x77000000)).padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
-                Text("✕", color = Color.White, modifier = Modifier.align(Alignment.TopEnd).clickable { Playback.stop() }.padding(10.dp))
-                Text(
-                    Playback.title, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0x77000000)).padding(horizontal = 8.dp, vertical = 3.dp)
-                )
             }
         }
     }

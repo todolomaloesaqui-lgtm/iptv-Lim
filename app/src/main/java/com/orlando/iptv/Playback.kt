@@ -3,6 +3,7 @@ package com.orlando.iptv
 import android.content.Context
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.C
@@ -29,10 +30,11 @@ object Nav {
     var liveAz by mutableStateOf(false)
     var guide by mutableStateOf(false)
     var navExpanded by mutableStateOf(true)
+    val shelfCats = mutableStateMapOf<String, String>()
     private val states = HashMap<String, LazyListState>()
     fun listState(k: String): LazyListState = states.getOrPut(k) { LazyListState() }
     fun reset() {
-        sec = Section.LIVE; searching = false; searchQ = ""; liveCat = null; liveQuery = ""; liveSearch = false; liveAz = false; guide = false; navExpanded = true
+        sec = Section.LIVE; searching = false; searchQ = ""; liveCat = null; liveQuery = ""; liveSearch = false; liveAz = false; guide = false; navExpanded = true; shelfCats.clear()
         states.clear()
     }
 }
@@ -48,6 +50,8 @@ object Playback {
     var note by mutableStateOf("")
     var banner by mutableStateOf("")
     var resize by mutableStateOf(0)
+    var ctrl by mutableStateOf(true)
+    var chanList by mutableStateOf(false)
     var videoRatio by mutableStateOf(0f)
     var src: Source? = null
     var channels: List<Item> = emptyList()
@@ -95,7 +99,7 @@ object Playback {
         if (expand) expanded = true
     }
 
-    fun collapse() { expanded = false; fs = false }
+    fun collapse() { expanded = false; fs = false; chanList = false }
 
     fun cycleResize() {
         resize = (resize + 1) % 4
@@ -116,6 +120,13 @@ object Playback {
         banner = "${n + 1}   ${ch.name}"
     }
 
+    fun selectChannel(c: Context, ch: Item) {
+        val s = src ?: return
+        val n = channels.indexOfFirst { it.id == ch.id }
+        start(c, Play(listOf(s.url(ch)), listOf(ch.name), 0, ch, live = true), expand = false)
+        banner = "${n + 1}   ${ch.name}"
+    }
+
     fun saveHist() {
         val p = current ?: return
         if (p.live) return
@@ -130,6 +141,6 @@ object Playback {
     fun stop() {
         saveHist()
         exo?.release(); exo = null
-        current = null; expanded = false; fs = false; playing = false; note = ""; banner = ""
+        current = null; expanded = false; fs = false; chanList = false; playing = false; note = ""; banner = ""
     }
 }
