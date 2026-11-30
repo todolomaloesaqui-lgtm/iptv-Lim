@@ -10,8 +10,16 @@ import java.net.URLEncoder
 enum class Kind { MOVIE, SERIES, LIVE }
 data class Item(val kind: Kind, val id: String, val name: String, val img: String, val ext: String = "mp4", val rating: String = "", val url: String = "")
 data class Category(val id: String, val name: String)
-data class Episode(val id: String, val title: String, val ext: String, val season: Int, val num: Int)
-data class Detail(val plot: String, val episodes: List<Episode>)
+data class Episode(val id: String, val title: String, val ext: String, val season: Int, val num: Int, val img: String = "", val duration: String = "")
+data class Detail(
+    val plot: String, val episodes: List<Episode>, val backdrop: String = "", val genre: String = "", val year: String = "",
+    val rating: String = "", val duration: String = "", val cast: String = "", val director: String = ""
+)
+
+fun cleanEp(t: String, num: Int): String {
+    val r = t.replace(Regex("^.*?\\b[Ss]\\d{1,2}[Ee]\\d{1,3}\\b[\\s:._-]*"), "").trim()
+    return r.ifBlank { t.trim().ifBlank { "Episodio $num" } }
+}
 data class Prog(val title: String, val start: Long, val stop: Long)
 
 fun md5(s: String): String = java.security.MessageDigest.getInstance("MD5").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -98,22 +106,65 @@ class Xtream(raw: String, val user: String, val pass: String) : Source {
         }
     }
 
+    private fun firstUrl(o: JSONObject, key: String): String {
+        val a = o.optJSONArray(key)
+        return if (a != null && a.length() > 0) a.optString(0) else o.optString(key, "")
+    }
+
+    private fun fmtDur(secs: Int, text: String): String {
+        var m = secs / 60
+        if (m <= 0 && text.isNotBlank()) {
+            val p = text.split(":").mapNotNull { it.trim().toIntOrNull() }
+            if (p.size == 3) m = p[0] * 60 + p[1] else if (p.size == 2) m = p[0]
+        }
+        return if (m <= 0) "" else if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m"
+    }
+
+    private fun yearOf(s: String): String = Regex("\\d{4}").find(s)?.value ?: ""
+
     override fun detail(item: Item): Detail {
         if (item.kind != Kind.SERIES) {
-            val plot = JSONObject(cached("get_vod_info", "vod_id" to item.id)).optJSONObject("info")?.optString("plot") ?: ""
-            return Detail(plot, emptyList())
+            val o = JSONObject(cached("get_vod_info", "vod_id" to item.id))
+            val i = o.optJSONObject("info") ?: JSONObject()
+            return Detail(
+                plot = i.optString("plot", "").ifBlank { i.optString("description", "") },
+                episodes = emptyList(),
+                backdrop = firstUrl(i, "backdrop_path"),
+                genre = i.optString("genre", ""),
+                year = yearOf(i.optString("releasedate", "").ifBlank { i.optString("release_date", "") }),
+                rating = i.optString("rating", ""),
+                duration = fmtDur(i.optInt("duration_secs", 0), i.optString("duration", "")),
+                cast = i.optString("cast", "").ifBlank { i.optString("actors", "") },
+                director = i.optString("director", "")
+            )
         }
         val o = JSONObject(cached("get_series_info", "series_id" to item.id))
+        val i = o.optJSONObject("info") ?: JSONObject()
         val eps = mutableListOf<Episode>()
         val e = o.optJSONObject("episodes")
         e?.keys()?.forEach { s ->
             val arr = e.optJSONArray(s) ?: return@forEach
-            for (i in 0 until arr.length()) {
-                val x = arr.getJSONObject(i)
-                eps += Episode(x.optString("id"), x.optString("title"), x.optString("container_extension", "mp4"), s.toIntOrNull() ?: 0, x.optInt("episode_num"))
+            for (k in 0 until arr.length()) {
+                val ep = arr.getJSONObject(k)
+                val xi = ep.optJSONObject("info")
+                val num = ep.optInt("episode_num")
+                eps += Episode(
+                    ep.optString("id"), cleanEp(ep.optString("title"), num), ep.optString("container_extension", "mp4"), s.toIntOrNull() ?: 0, num,
+                    xi?.optString("movie_image", "") ?: "", fmtDur(xi?.optInt("duration_secs", 0) ?: 0, xi?.optString("duration", "") ?: "")
+                )
             }
         }
-        return Detail(o.optJSONObject("info")?.optString("plot") ?: "", eps.sortedWith(compareBy({ it.season }, { it.num })))
+        return Detail(
+            plot = i.optString("plot", ""),
+            episodes = eps.sortedWith(compareBy({ it.season }, { it.num })),
+            backdrop = firstUrl(i, "backdrop_path"),
+            genre = i.optString("genre", ""),
+            year = yearOf(i.optString("releaseDate", "").ifBlank { i.optString("releasedate", "").ifBlank { i.optString("release_date", "") } }),
+            rating = i.optString("rating", ""),
+            duration = fmtDur(i.optInt("episode_run_time", 0) * 60, ""),
+            cast = i.optString("cast", ""),
+            director = i.optString("director", "")
+        )
     }
 
     override fun url(item: Item): String = when (item.kind) {

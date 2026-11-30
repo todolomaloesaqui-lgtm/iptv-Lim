@@ -927,6 +927,79 @@ fun Poster(media: Item, onOpen: (Item) -> Unit, width: Dp? = null) {
 }
 
 @Composable
+fun DetailHero(media: Item, d: Detail?, rating: String, onBack: () -> Unit) {
+    val year = d?.year ?: ""
+    val dur = d?.duration ?: ""
+    Box(Modifier.fillMaxWidth().height(380.dp)) {
+        AsyncImage(
+            model = (d?.backdrop ?: "").ifBlank { media.img }, contentDescription = null, contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.4f to Color.Transparent, 1f to BG)))
+        Box(
+            Modifier.padding(top = 14.dp, start = 16.dp).size(48.dp).clip(CircleShape).background(Color(0x99000000)).clickable(onClick = onBack),
+            Alignment.Center
+        ) { Text("←", color = Color.White, fontSize = 22.sp) }
+        Row(Modifier.align(Alignment.BottomStart).padding(16.dp), verticalAlignment = Alignment.Bottom) {
+            AsyncImage(
+                model = media.img, contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.width(120.dp).height(180.dp).clip(RoundedCornerShape(14.dp)).background(CARD)
+            )
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(media.name, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (year.isNotBlank()) Text(year, color = GRAY, fontSize = 16.sp)
+                    if (rating.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("★", color = Color(0xFFFFB300), fontSize = 16.sp)
+                            Spacer(Modifier.width(4.dp))
+                            Text(rating, color = GRAY, fontSize = 16.sp)
+                        }
+                    }
+                    if (dur.isNotBlank()) Text(dur, color = GRAY, fontSize = 16.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MetaRow(label: String, value: String) {
+    if (value.isBlank()) return
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(label, color = Color(0xFF8A8A8A), fontSize = 13.sp, modifier = Modifier.width(96.dp))
+        Text(value, color = GRAY, fontSize = 13.sp, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+fun EpisodeRow(media: Item, e: Episode, cur: Boolean, onPlay: () -> Unit, onDownload: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().focusBorder().clickable(onClick = onPlay).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AsyncImage(
+            model = e.img.ifBlank { media.img }, contentDescription = null, contentScale = ContentScale.Crop,
+            modifier = Modifier.width(128.dp).height(72.dp).clip(RoundedCornerShape(12.dp)).background(CARD)
+        )
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                "E${e.num} · ${e.title}", color = if (cur) ORANGE else Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
+            if (e.duration.isNotBlank()) Text(e.duration, color = GRAY, fontSize = 13.sp)
+        }
+        GlassButton("⬇", compact = true, modifier = Modifier.padding(horizontal = 8.dp), onClick = onDownload)
+        Box(Modifier.size(34.dp).clip(CircleShape).background(Color(0xFFBDBDBD)), Alignment.Center) {
+            Text("▶", color = Color.Black, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
 fun DetailScreen(src: Source, media: Item, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val curP = Playback.current
@@ -934,53 +1007,63 @@ fun DetailScreen(src: Source, media: Item, onBack: () -> Unit) {
     val info by produceState<Detail?>(null, media.id) {
         value = withContext(Dispatchers.IO) { runCatching { src.detail(media) }.getOrDefault(Detail("", emptyList())) }
     }
+    val d = info
     val fav = Store.favs.any { it.kind == media.kind && it.id == media.id }
-    val eps = info?.episodes ?: emptyList()
+    val eps = d?.episodes ?: emptyList()
+    val seasons = eps.groupBy { it.season }
+    val rating = (d?.rating ?: "").ifBlank { media.rating }.replace(',', '.').toDoubleOrNull()
+        ?.takeIf { it > 0 }?.let { String.format(Locale.getDefault(), "%.1f", it) } ?: ""
     fun download(url: String, title: String) {
         Dl.download(ctx, url, title)
         Toast.makeText(ctx, "Descargando: $title", Toast.LENGTH_SHORT).show()
     }
+    fun playFrom(i: Int) = Playback.start(
+        ctx, Play(eps.map { src.episodeUrl(it) }, eps.map { "T${it.season}·E${it.num} ${it.title}" }, i, media)
+    )
     Column(Modifier.fillMaxSize()) {
-    if (playingHere) VideoArea(onCollapse = onBack)
-    LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-        if (!playingHere) item {
-            Box(Modifier.fillMaxWidth().height(380.dp)) {
-                AsyncImage(model = media.img, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.4f to Color.Transparent, 1f to BG)))
-                TextButton(onClick = onBack, modifier = Modifier.align(Alignment.TopStart).padding(top = 24.dp, start = 4.dp)) { Text("←  Atrás", color = Color.White) }
-            }
-        }
-        item {
-            Column(Modifier.padding(16.dp)) {
-                Text(media.name, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                if (media.rating.isNotBlank()) Text("★ ${media.rating}", color = GRAY, modifier = Modifier.padding(top = 4.dp))
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (media.kind == Kind.MOVIE) {
-                        Button(onClick = { Playback.start(ctx, Play(listOf(src.url(media)), listOf(media.name), 0, media)) }, modifier = Modifier.height(48.dp)) { Text("▶  REPRODUCIR", fontWeight = FontWeight.Bold) }
-                        GlassButton("⬇  Descargar") { download(src.url(media), media.name) }
+        if (playingHere) VideoArea(onCollapse = onBack)
+        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            if (!playingHere) item { DetailHero(media, d, rating, onBack) }
+            item {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    if (playingHere) {
+                        Text(media.name, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(10.dp))
                     }
-                    OutlinedButton(onClick = { Store.toggleFav(media) }, modifier = Modifier.height(48.dp)) { Text(if (fav) "♥" else "♡") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (media.kind == Kind.MOVIE) {
+                            Button(
+                                onClick = { Playback.start(ctx, Play(listOf(src.url(media)), listOf(media.name), 0, media)) },
+                                modifier = Modifier.height(46.dp)
+                            ) { Text("▶  Reproducir", fontWeight = FontWeight.Bold) }
+                            GlassButton("⬇  Descargar") { download(src.url(media), media.name) }
+                        } else if (eps.isNotEmpty()) {
+                            Button(onClick = { playFrom(0) }, modifier = Modifier.height(46.dp)) { Text("▶  Ver ahora", fontWeight = FontWeight.Bold) }
+                        }
+                        OutlinedButton(onClick = { Store.toggleFav(media) }, modifier = Modifier.height(46.dp)) { Text(if (fav) "♥" else "♡") }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text(d?.plot?.ifBlank { "Sin descripción." } ?: "Cargando...", color = GRAY, fontSize = 15.sp, lineHeight = 22.sp)
+                    Spacer(Modifier.height(14.dp))
+                    MetaRow("Género:", d?.genre ?: "")
+                    MetaRow("Reparto:", d?.cast ?: "")
+                    MetaRow("Director:", d?.director ?: "")
                 }
-                Spacer(Modifier.height(12.dp))
-                Text(info?.plot?.ifBlank { "Sin descripción." } ?: "Cargando...", color = GRAY)
             }
-        }
-        eps.groupBy { it.season }.forEach { (s, list) ->
-            item { Text("Temporada $s", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp)) }
-            items(list) { e ->
-                Row(
-                    Modifier.fillMaxWidth().focusBorder().clickable {
-                        Playback.start(ctx, Play(eps.map { src.episodeUrl(it) }, eps.map { "T${it.season}·E${it.num} ${it.title}" }, eps.indexOf(e), media))
-                    }.padding(start = 16.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("${e.num}. ${e.title}", color = if (playingHere && Playback.title == "T${e.season}·E${e.num} ${e.title}") ORANGE else GRAY, modifier = Modifier.weight(1f))
-                    GlassButton("⬇", compact = true, modifier = Modifier.padding(end = 12.dp)) { download(src.episodeUrl(e), "${media.name} T${e.season}E${e.num}") }
+            seasons.forEach { (s, list) ->
+                if (seasons.size > 1) item {
+                    Text("Temporada $s", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp))
+                }
+                items(list) { e ->
+                    EpisodeRow(
+                        media, e, playingHere && Playback.title == "T${e.season}·E${e.num} ${e.title}",
+                        onPlay = { playFrom(eps.indexOf(e)) },
+                        onDownload = { download(src.episodeUrl(e), "${media.name} T${e.season}E${e.num}") }
+                    )
                 }
             }
+            item { Spacer(Modifier.height(24.dp)) }
         }
-    }
     }
 }
 
