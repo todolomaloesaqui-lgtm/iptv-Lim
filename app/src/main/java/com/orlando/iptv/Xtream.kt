@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.io.File
 import java.net.URLEncoder
 
 enum class Kind { MOVIE, SERIES, LIVE }
@@ -12,6 +13,8 @@ data class Category(val id: String, val name: String)
 data class Episode(val id: String, val title: String, val ext: String, val season: Int, val num: Int)
 data class Detail(val plot: String, val episodes: List<Episode>)
 data class Prog(val title: String, val start: Long, val stop: Long)
+
+fun md5(s: String): String = java.security.MessageDigest.getInstance("MD5").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
 interface Source {
     fun login(): Boolean
@@ -27,6 +30,11 @@ interface Source {
 class Xtream(raw: String, val user: String, val pass: String) : Source {
     val base: String = raw.trim().trimEnd('/').let { if (it.startsWith("http")) it else "http://$it" }
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+    private val acct = md5("$base|$user").take(10)
+
+    companion object {
+        val refreshing: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet<String>())
+    }
 
     private fun get(action: String?, vararg params: Pair<String, String>): String {
         val q = StringBuilder("$base/player_api.php?username=${enc(user)}&password=${enc(pass)}")
@@ -39,6 +47,32 @@ class Xtream(raw: String, val user: String, val pass: String) : Source {
         return c.inputStream.bufferedReader().use { it.readText() }
     }
 
+    /** Devuelve lo guardado en disco al instante; si está viejo, lo actualiza en segundo plano. */
+    private fun cached(action: String, vararg params: Pair<String, String>): String {
+        val key = md5(action + "|" + params.joinToString("&") { it.first + "=" + it.second })
+        val f = File(Store.cacheDir, "api/$acct/$key.json")
+        if (f.exists() && f.length() > 2) {
+            val h = Store.refreshHours()
+            if (h > 0 && System.currentTimeMillis() - f.lastModified() > h * 3_600_000L && refreshing.add(f.path)) {
+                Thread {
+                    try {
+                        val t = get(action, *params)
+                        if (t.isNotBlank() && (t[0] == '[' || t[0] == '{')) f.writeText(t)
+                    } catch (e: Exception) {
+                    } finally {
+                        refreshing.remove(f.path)
+                    }
+                }.start()
+            }
+            return f.readText()
+        }
+        val t = get(action, *params)
+        if (t.isBlank() || (t[0] != '[' && t[0] != '{')) throw java.io.IOException("Respuesta no válida")
+        f.parentFile?.mkdirs()
+        f.writeText(t)
+        return t
+    }
+
     override fun login(): Boolean = JSONObject(get(null)).optJSONObject("user_info")?.optString("auth") == "1"
 
     private val catCache = HashMap<Kind, List<Category>>()
@@ -47,13 +81,13 @@ class Xtream(raw: String, val user: String, val pass: String) : Source {
     @Synchronized override fun items(kind: Kind, cat: String): List<Item> = itemCache.getOrPut("$kind|$cat") { fetchItems(kind, cat) }
 
     private fun fetchCategories(kind: Kind): List<Category> {
-        val a = JSONArray(get(when (kind) { Kind.MOVIE -> "get_vod_categories"; Kind.SERIES -> "get_series_categories"; Kind.LIVE -> "get_live_categories" }))
+        val a = JSONArray(cached(when (kind) { Kind.MOVIE -> "get_vod_categories"; Kind.SERIES -> "get_series_categories"; Kind.LIVE -> "get_live_categories" }))
         return (0 until a.length()).map { val o = a.getJSONObject(it); Category(o.optString("category_id"), o.optString("category_name")) }
     }
 
     private fun fetchItems(kind: Kind, cat: String): List<Item> {
         val action = when (kind) { Kind.MOVIE -> "get_vod_streams"; Kind.SERIES -> "get_series"; Kind.LIVE -> "get_live_streams" }
-        val a = JSONArray(if (cat.isEmpty()) get(action) else get(action, "category_id" to cat))
+        val a = JSONArray(if (cat.isEmpty()) cached(action) else cached(action, "category_id" to cat))
         return (0 until a.length()).map {
             val o = a.getJSONObject(it)
             when (kind) {
@@ -66,10 +100,10 @@ class Xtream(raw: String, val user: String, val pass: String) : Source {
 
     override fun detail(item: Item): Detail {
         if (item.kind != Kind.SERIES) {
-            val plot = JSONObject(get("get_vod_info", "vod_id" to item.id)).optJSONObject("info")?.optString("plot") ?: ""
+            val plot = JSONObject(cached("get_vod_info", "vod_id" to item.id)).optJSONObject("info")?.optString("plot") ?: ""
             return Detail(plot, emptyList())
         }
-        val o = JSONObject(get("get_series_info", "series_id" to item.id))
+        val o = JSONObject(cached("get_series_info", "series_id" to item.id))
         val eps = mutableListOf<Episode>()
         val e = o.optJSONObject("episodes")
         e?.keys()?.forEach { s ->
@@ -118,19 +152,37 @@ class M3u(raw: String) : Source {
     private val series = LinkedHashMap<String, SeriesData>()
     private val urls = HashMap<String, String>()
 
-    @Synchronized
-    private fun load() {
-        if (loaded) return
+    private fun download(f: File) {
         val c = URL(listUrl).openConnection() as HttpURLConnection
         c.connectTimeout = 15000
         c.readTimeout = 60000
         c.setRequestProperty("User-Agent", "Mozilla/5.0")
+        f.parentFile?.mkdirs()
+        val tmp = File(f.path + ".tmp")
+        c.inputStream.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
+        tmp.renameTo(f)
+    }
+
+    @Synchronized
+    private fun load() {
+        if (loaded) return
+        val f = File(Store.cacheDir, "m3u/${md5(listUrl)}.m3u")
+        if (f.exists() && f.length() > 10) {
+            val h = Store.refreshHours()
+            if (h > 0 && System.currentTimeMillis() - f.lastModified() > h * 3_600_000L && Xtream.refreshing.add(f.path)) {
+                Thread {
+                    try { download(f) } catch (e: Exception) { } finally { Xtream.refreshing.remove(f.path) }
+                }.start()
+            }
+        } else {
+            download(f)
+        }
         val attr = Regex("([A-Za-z0-9_-]+)=\"([^\"]*)\"")
         val vod = Regex("\\.(mp4|mkv|avi)(\\?.*)?$", RegexOption.IGNORE_CASE)
         val ep = Regex("^(.*?)[\\s._-]*(?:[Ss](\\d{1,2})[\\s._-]*[Ee](\\d{1,3})|(\\d{1,2})[xX](\\d{1,3}))\\b[\\s._:-]*(.*)$")
         flat.clear(); series.clear(); urls.clear()
         var name = ""; var logo = ""; var group = "Sin categoría"
-        c.inputStream.bufferedReader().useLines { lines ->
+        f.bufferedReader().useLines { lines ->
             for (raw2 in lines) {
                 val l = raw2.trim()
                 if (l.startsWith("#EXTINF")) {

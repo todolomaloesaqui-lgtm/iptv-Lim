@@ -11,7 +11,21 @@ import android.os.Bundle
 import android.util.Rational
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.media.AudioManager
 import android.view.View
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import android.view.WindowManager
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -89,8 +103,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 const val APP_NAME = "Lumio"
-val BG = Color(0xFF040714)
-val CARD = Color(0xFF1A1D29)
+val BG = Color(0xFF000000)
+val CARD = Color(0xFF121212)
 val BLUE = Color(0xFF0063E5)
 val GRAY = Color(0xFFCACACA)
 val ORANGE = Color(0xFFFF6A00)
@@ -118,14 +132,25 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onUserLeaveHint() {
-        if (Playback.current != null && Build.VERSION.SDK_INT >= 26) {
+        if (Playback.current != null && Store.pipOnLeave() && Build.VERSION.SDK_INT >= 26) {
             enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build())
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        Playback.setVideoEnabled(true)
+    }
+
     override fun onStop() {
         super.onStop()
-        if (!AppState.inPip) Playback.exo?.playWhenReady = false
+        if (isInPictureInPictureMode) {
+            Playback.stop()
+        } else if (Store.bgPlay()) {
+            Playback.setVideoEnabled(false)
+        } else {
+            Playback.exo?.playWhenReady = false
+        }
     }
 
     override fun onDestroy() {
@@ -201,12 +226,13 @@ fun App() {
                 } else if (cur != null && Playback.expanded && !cur.live) {
                     GenericExpanded()
                 } else {
-                    Home(
+                    key(s) { Home(
                         s,
                         { i -> if (i.kind == Kind.LIVE) Playback.start(ctx, Play(listOf(s.url(i)), listOf(i.name), 0, i, live = true)) else detail = i },
                         { Playback.start(ctx, it) },
-                        { Playback.stop(); multi = true }
-                    ) { Playback.stop(); Store.logout(); Nav.reset(); src = null }
+                        { Playback.stop(); multi = true },
+                        { Playback.stop(); Store.clearApiCache(); Nav.reset(); src = Store.loadSource() }
+                    ) { Playback.stop(); Store.logout(); Nav.reset(); src = null } }
                 }
                 if (s != null && cur != null && !Playback.expanded && !AppState.inPip && !fsNow && !multi) {
                     MiniPlayer { if (cur.live) detail = null; Playback.expanded = true }
@@ -263,7 +289,7 @@ fun Login(onOk: (Source) -> Unit) {
 }
 
 @Composable
-fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: () -> Unit, onLogout: () -> Unit) {
+fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: () -> Unit, onRefresh: () -> Unit, onLogout: () -> Unit) {
     val hasSeries by produceState(src !is M3u, src) {
         value = withContext(Dispatchers.IO) { runCatching { (src as? M3u)?.hasSeries() ?: true }.getOrDefault(false) }
     }
@@ -278,15 +304,17 @@ fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: (
         else when (Nav.sec) {
             Section.LIVE -> LiveScreen(src, onMulti)
             Section.DOWNLOADS -> Downloads(onPlay)
-            Section.SETTINGS -> SettingsScreen(onLogout)
+            Section.SETTINGS -> SettingsScreen(onRefresh, onLogout)
             else -> Shelf(src, Nav.sec.kind(), onOpen, onPlay) { Nav.searching = true }
         }
     }
     if (LocalWide.current) {
         Row(Modifier.fillMaxSize()) {
-            NavigationRail(containerColor = Color(0xFF0F1224)) {
+            NavigationRail(containerColor = Color(0xFF000000)) {
                 Spacer(Modifier.height(24.dp))
-                sections.forEach { t -> NavigationRailItem(selected = Nav.sec == t, onClick = { Nav.sec = t; Nav.searching = false }, icon = { Text(t.icon) }, label = { Text(t.label) }) }
+                sections.forEach { t ->
+                    NavigationRailItem(selected = Nav.sec == t, onClick = { Nav.sec = t; Nav.searching = false }, icon = { NavIcon(t, Color.White) }, label = { Text(t.label) })
+                }
             }
             Box(Modifier.weight(1f)) { content() }
         }
@@ -295,14 +323,68 @@ fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: (
             object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                     if (available.y > 2f) { if (!Nav.navExpanded) Nav.navExpanded = true }
-                    else if (available.y < -2f || Math.abs(available.x) > 6f) { if (Nav.navExpanded) Nav.navExpanded = false }
+                    else if (available.y < -2f) { if (Nav.navExpanded) Nav.navExpanded = false }
                     return Offset.Zero
                 }
             }
         }
-        Box(Modifier.fillMaxSize().nestedScroll(conn)) {
+        var acc by remember { mutableStateOf(0f) }
+        Box(
+            Modifier.fillMaxSize().nestedScroll(conn).pointerInput(Nav.sec, liveOpen, Nav.searching, sections.size) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (!liveOpen && !Nav.searching) {
+                            val i = sections.indexOf(Nav.sec)
+                            if (acc < -100f && i in 0 until sections.size - 1) Nav.sec = sections[i + 1]
+                            else if (acc > 100f && i > 0) Nav.sec = sections[i - 1]
+                        }
+                        acc = 0f
+                    },
+                    onDragCancel = { acc = 0f }
+                ) { _, dx -> acc += dx }
+            }
+        ) {
             content()
             if (!liveOpen) FloatingNav(sections, Nav.sec) { Nav.sec = it; Nav.searching = false }
+        }
+    }
+}
+
+@Composable
+fun NavIcon(sec: Section, color: Color, dp: Dp = 24.dp) {
+    Canvas(Modifier.size(dp)) {
+        val u = this.size.minDimension / 24f
+        val st = Stroke(width = 1.8f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        fun o(x: Float, y: Float) = Offset(x * u, y * u)
+        when (sec) {
+            Section.LIVE -> {
+                drawRoundRect(color, o(3f, 5f), Size(18f * u, 12f * u), CornerRadius(2.5f * u), style = st)
+                drawLine(color, o(9f, 20.5f), o(15f, 20.5f), st.width, StrokeCap.Round)
+            }
+            Section.MOVIES -> {
+                drawRoundRect(color, o(3f, 4f), Size(18f * u, 16f * u), CornerRadius(3f * u), style = st)
+                val p = Path().apply { moveTo(10f * u, 9f * u); lineTo(10f * u, 15f * u); lineTo(15.5f * u, 12f * u); close() }
+                drawPath(p, color, style = st)
+            }
+            Section.SERIES -> {
+                drawRoundRect(color, o(3f, 8f), Size(14f * u, 13f * u), CornerRadius(2.5f * u), style = st)
+                drawLine(color, o(7f, 4.5f), o(20f, 4.5f), st.width, StrokeCap.Round)
+                drawLine(color, o(20f, 4.5f), o(20f, 16f), st.width, StrokeCap.Round)
+            }
+            Section.DOWNLOADS -> {
+                drawLine(color, o(12f, 4f), o(12f, 15f), st.width, StrokeCap.Round)
+                drawLine(color, o(7.5f, 10.5f), o(12f, 15f), st.width, StrokeCap.Round)
+                drawLine(color, o(16.5f, 10.5f), o(12f, 15f), st.width, StrokeCap.Round)
+                drawLine(color, o(5f, 20f), o(19f, 20f), st.width, StrokeCap.Round)
+            }
+            Section.SETTINGS -> {
+                drawLine(color, o(4f, 8f), o(20f, 8f), st.width, StrokeCap.Round)
+                drawLine(color, o(4f, 16f), o(20f, 16f), st.width, StrokeCap.Round)
+                drawCircle(Color.Black, 2.7f * u, o(9f, 8f))
+                drawCircle(color, 2.7f * u, o(9f, 8f), style = st)
+                drawCircle(Color.Black, 2.7f * u, o(15f, 16f))
+                drawCircle(color, 2.7f * u, o(15f, 16f), style = st)
+            }
         }
     }
 }
@@ -311,13 +393,13 @@ fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: (
 fun FloatingNav(sections: List<Section>, sel: Section, onSel: (Section) -> Unit) {
     val expanded = Nav.navExpanded
     val screenW = LocalConfiguration.current.screenWidthDp
-    val fullW = sections.size * 62 + 16
+    val fullW = sections.size * 52 + 16
     val target = if (expanded) ((screenW - fullW) / 2).coerceAtLeast(8) else 16
     val start by animateDpAsState(target.dp, label = "navStart")
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomStart) {
         Row(
             Modifier.padding(start = start, bottom = 12.dp).navigationBarsPadding()
-                .clip(RoundedCornerShape(36.dp)).background(Color(0xEE15151A)).border(1.dp, Color(0xFF2A2A30), RoundedCornerShape(36.dp)).padding(8.dp),
+                .clip(RoundedCornerShape(36.dp)).background(Color(0xEE0A0A0A)).border(1.dp, Color(0xFF242424), RoundedCornerShape(36.dp)).padding(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             sections.forEach { t ->
@@ -327,14 +409,11 @@ fun FloatingNav(sections: List<Section>, sel: Section, onSel: (Section) -> Unit)
                     exit = shrinkHorizontally() + fadeOut()
                 ) {
                     val on = t == sel
-                    Column(
-                        Modifier.width(62.dp).clip(RoundedCornerShape(28.dp)).background(if (on) Color(0xFF2E2E36) else Color.Transparent)
-                            .clickable { if (!expanded) Nav.navExpanded = true else { onSel(t); Nav.navExpanded = false } }.padding(vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(t.icon, fontSize = 20.sp)
-                        Text(t.label, color = if (on) Color.White else GRAY, fontSize = 11.sp, maxLines = 1)
-                    }
+                    Box(
+                        Modifier.width(52.dp).clip(RoundedCornerShape(28.dp)).background(if (on) Color(0xFF262626) else Color.Transparent)
+                            .clickable { if (!expanded) Nav.navExpanded = true else onSel(t) }.padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) { NavIcon(t, if (on) Color.White else Color(0xFF8A8A8A)) }
                 }
             }
         }
@@ -342,25 +421,107 @@ fun FloatingNav(sections: List<Section>, sel: Section, onSel: (Section) -> Unit)
 }
 
 @Composable
-fun SettingsScreen(onLogout: () -> Unit) {
+fun SettingHeader(t: String) {
+    Text(t.uppercase(), color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.padding(top = 26.dp, bottom = 8.dp))
+}
+
+@Composable
+fun SettingSwitch(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = Color.White, modifier = Modifier.weight(1f))
+        Switch(checked = on, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+fun OptChip(label: String, on: Boolean, onClick: () -> Unit) {
+    Text(
+        label, color = if (on) Color.White else GRAY, fontSize = 13.sp,
+        modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) BLUE else Color(0xFF111111)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp)
+    )
+}
+
+@Composable
+fun SettingsScreen(onRefresh: () -> Unit, onLogout: () -> Unit) {
     val ctx = LocalContext.current
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    var buf by remember { mutableStateOf(Store.bufferSec()) }
+    var ref by remember { mutableStateOf(Store.refreshHours()) }
+    var auto by remember { mutableStateOf(Store.autoDlNext()) }
+    var wifi by remember { mutableStateOf(Store.wifiOnly()) }
+    var bg by remember { mutableStateOf(Store.bgPlay()) }
+    var pip by remember { mutableStateOf(Store.pipOnLeave()) }
+    var swUp by remember { mutableStateOf(Store.swipeUpNext()) }
+    var aud by remember { mutableStateOf(Store.audioLang()) }
+    var sub by remember { mutableStateOf(Store.subLang()) }
+    var fmt by remember { mutableStateOf(Playback.resize) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("Ajustes", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+
+        SettingHeader("Reproducción")
+        Text("Tiempo de búfer: " + (if (buf == 0) "automático" else "$buf s"), color = Color.White)
+        Slider(
+            value = buf.toFloat(), onValueChange = { buf = (it / 10f).roundToInt() * 10 }, valueRange = 0f..180f, steps = 17,
+            onValueChangeFinished = { Store.setBufferSec(buf); Playback.rebuildIfIdle() }
+        )
+        Text("Se aplica al iniciar el siguiente contenido.", color = GRAY, fontSize = 12.sp)
+        Spacer(Modifier.height(12.dp))
+        Text("Idioma de audio", color = Color.White)
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Español" to "es", "Inglés" to "en", "Original" to "").forEach { (n, v) ->
+                OptChip(n, aud == v) { aud = v; Store.setAudioLang(v); Playback.applyTrackPrefs() }
+            }
+        }
+        Text("Subtítulos", color = Color.White)
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Español" to "es", "Inglés" to "en", "Ninguno" to "").forEach { (n, v) ->
+                OptChip(n, sub == v) { sub = v; Store.setSubLang(v); Playback.applyTrackPrefs() }
+            }
+        }
+        Text("Formato en pantalla completa", color = Color.White)
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RESIZE_LABELS.forEachIndexed { i, n -> OptChip(n, fmt == i) { fmt = i; Playback.resize = i; Store.setResizeMode(i) } }
+        }
+        SettingSwitch("Seguir reproduciendo en segundo plano", bg) { bg = it; Store.setBgPlay(it) }
+        SettingSwitch("Imagen en imagen al salir de la app", pip) { pip = it; Store.setPipOnLeave(it) }
+        SettingSwitch("Deslizar hacia arriba = siguiente canal", swUp) { swUp = it; Store.setSwipeUpNext(it) }
+
+        SettingHeader("Descargas")
+        SettingSwitch("Descargar el siguiente episodio automáticamente", auto) { auto = it; Store.setAutoDlNext(it) }
+        SettingSwitch("Descargar solo con Wi-Fi", wifi) { wifi = it; Store.setWifiOnly(it); Dl.applyRequirements(ctx) }
+        OutlinedButton(onClick = {
+            Dl.removeAll(ctx)
+            Toast.makeText(ctx, "Descargas borradas", Toast.LENGTH_SHORT).show()
+        }) { Text("Borrar todas las descargas") }
+
+        SettingHeader("Lista y contenido")
+        Text("Actualizar la lista automáticamente", color = Color.White)
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Nunca" to 0, "1 h" to 1, "6 h" to 6, "12 h" to 12, "24 h" to 24, "48 h" to 48).forEach { (n, v) ->
+                OptChip(n, ref == v) { ref = v; Store.setRefreshHours(v) }
+            }
+        }
         Spacer(Modifier.height(8.dp))
-        Text("$APP_NAME 3.0", color = GRAY)
-        Spacer(Modifier.height(24.dp))
+        Button(onClick = {
+            onRefresh()
+            Toast.makeText(ctx, "Actualizando contenido…", Toast.LENGTH_SHORT).show()
+        }) { Text("Actualizar contenido ahora") }
+        Spacer(Modifier.height(8.dp))
         OutlinedButton(onClick = {
             Store.unhide("")
             Toast.makeText(ctx, "Categorías restauradas", Toast.LENGTH_SHORT).show()
         }) { Text("Mostrar categorías ocultas") }
-        Spacer(Modifier.height(12.dp))
+
+        SettingHeader("Cuenta")
         Button(onClick = onLogout) { Text("Cerrar sesión") }
+        Spacer(Modifier.height(16.dp))
+        Text("$APP_NAME 1.2.2", color = GRAY, fontSize = 12.sp)
+        Spacer(Modifier.height(100.dp))
     }
 }
 
 @Composable
 fun RoundBtn(icon: String, onClick: () -> Unit) {
-    Box(Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF1B1B1F)).clickable(onClick = onClick), Alignment.Center) { Text(icon, fontSize = 18.sp) }
+    Box(Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF111111)).clickable(onClick = onClick), Alignment.Center) { Text(icon, fontSize = 18.sp) }
 }
 
 @Composable
@@ -398,35 +559,16 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
     SideEffect { if (shown != null) Playback.channels = shown }
     val catName = when (catId) { null -> "Todos los canales"; "FAV" -> "Favoritos"; else -> cats.firstOrNull { it.id == catId }?.name ?: "Canales" }
     val order = listOf<String?>(null, "FAV") + cats.map { it.id }
-    var acc by remember { mutableStateOf(0f) }
-    fun goCat(d: Int) {
-        val n = order.indexOf(catId).coerceAtLeast(0) + d
-        if (n in order.indices) {
-            Nav.liveCat = order[n]
-            if (Playback.expanded) {
-                val c = order[n]
-                val nm = when (c) { null -> "Todos los canales"; "FAV" -> "Favoritos"; else -> cats.firstOrNull { it.id == c }?.name ?: "" }
-                Toast.makeText(ctx, nm, Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
     val cur = Playback.current
     val s: Item? = if (Playback.expanded && cur != null && cur.live) cur.item else null
     BackHandler(enabled = s != null) { if (Playback.fs) Playback.fs = false else { Playback.collapse(); Nav.guide = false } }
     val sh = shown
     fun play(c: Item) = Playback.start(ctx, Play(listOf(src.url(c)), listOf(c.name), 0, c, live = true))
-    Column(
-        Modifier.fillMaxSize().pointerInput(catId, order.size) {
-            detectHorizontalDragGestures(
-                onDragEnd = { if (acc < -80f) goCat(1) else if (acc > 80f) goCat(-1); acc = 0f },
-                onDragCancel = { acc = 0f }
-            ) { _, dx -> acc += dx }
-        }
-    ) {
+    Column(Modifier.fillMaxSize()) {
         if (s != null) {
             VideoArea(onCollapse = { Playback.collapse(); Nav.guide = false })
             val num = (sh?.indexOfFirst { it.id == s.id } ?: -1) + 1
-            Row(Modifier.fillMaxWidth().background(Color(0xFF1B1B1F)).padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().background(Color(0xFF111111)).padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (num > 0) {
                     Box(Modifier.background(ORANGE, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp)) {
                         Text("$num", color = Color.White, fontWeight = FontWeight.Bold)
@@ -445,7 +587,7 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
                         Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
                     }.padding(8.dp)
                 )
-                Row(Modifier.background(Color(0xFF26262B), RoundedCornerShape(24.dp)).padding(4.dp)) {
+                Row(Modifier.background(Color(0xFF1C1C1C), RoundedCornerShape(24.dp)).padding(4.dp)) {
                     ToggleIcon("📺", !Nav.guide) { Nav.guide = false }
                     ToggleIcon("🗓️", Nav.guide) { Nav.guide = true }
                 }
@@ -524,8 +666,8 @@ fun ChannelCard(src: Source, c: Item, num: Int, onClick: () -> Unit) {
     val nowSec = System.currentTimeMillis() / 1000
     val shape = RoundedCornerShape(20.dp)
     Column(
-        Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(shape).border(1.dp, Color(0xFF2A2A30), shape)
-            .background(Color(0xFF0B0B0E)).focusBorder().clickable(onClick = onClick).padding(14.dp)
+        Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(shape).border(1.dp, Color(0xFF242424), shape)
+            .background(Color(0xFF050505)).focusBorder().clickable(onClick = onClick).padding(14.dp)
     ) {
         Row(verticalAlignment = Alignment.Top) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -544,7 +686,7 @@ fun ChannelCard(src: Source, c: Item, num: Int, onClick: () -> Unit) {
                     }
                     Spacer(Modifier.height(8.dp))
                     val frac = ((nowSec - now.start).toFloat() / (now.stop - now.start).coerceAtLeast(1)).coerceIn(0f, 1f)
-                    LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().height(3.dp), color = Color.White, trackColor = Color(0xFF26262B))
+                    LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().height(3.dp), color = Color.White, trackColor = Color(0xFF1C1C1C))
                 } else {
                     Text("En vivo", color = ORANGE, fontSize = 13.sp)
                 }
@@ -564,7 +706,7 @@ fun ChannelCompact(c: Item, selected: Boolean, onClick: () -> Unit) {
     val nowTitle = EpgCache.get(c.id)?.firstOrNull()?.title
     Row(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp))
-            .background(if (selected) Color(0xFF26262B) else Color.Transparent).focusBorder().clickable(onClick = onClick).padding(10.dp),
+            .background(if (selected) Color(0xFF1C1C1C) else Color.Transparent).focusBorder().clickable(onClick = onClick).padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         AsyncImage(model = c.img, contentDescription = null, contentScale = ContentScale.Fit,
@@ -609,7 +751,7 @@ fun ChipBar(names: List<String>, selIndex: Int, onPick: (Int) -> Unit) {
             val on = i == selIndex
             Text(
                 n, color = if (on) Color.White else GRAY, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1,
-                modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) BLUE else Color(0xFF1B1B1F)).clickable { onPick(i) }.padding(horizontal = 14.dp, vertical = 8.dp)
+                modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) BLUE else Color(0xFF111111)).clickable { onPick(i) }.padding(horizontal = 14.dp, vertical = 8.dp)
             )
         }
     }
@@ -629,11 +771,7 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
     val chosen = list?.firstOrNull { it.id == sel }
     val order = listOf("") + (list?.map { it.id } ?: emptyList())
     val selIdx = if (chosen == null) 0 else order.indexOf(chosen.id).coerceAtLeast(0)
-    fun go(d: Int) {
-        val n = selIdx + d
-        if (n in order.indices) Nav.shelfCats[kind.name] = order[n]
-    }
-    var acc by remember { mutableStateOf(0f) }
+    BackHandler(enabled = chosen != null) { Nav.shelfCats[kind.name] = "" }
     val grid by produceState<List<Item>?>(null, chosen?.id) {
         value = null
         val c = chosen
@@ -641,16 +779,9 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
     }
     val resume = Store.hist.filter { it.item.kind == kind }
     val favs = Store.favs.filter { it.kind == kind }
-    val pw = if (LocalWide.current) 156 else 120
-    val cols = ((cfg.screenWidthDp - 32) / (pw + 10)).coerceAtLeast(2)
-    Column(
-        Modifier.fillMaxSize().pointerInput(selIdx, order.size) {
-            detectHorizontalDragGestures(
-                onDragEnd = { if (acc < -80f) go(1) else if (acc > 80f) go(-1); acc = 0f },
-                onDragCancel = { acc = 0f }
-            ) { _, dx -> acc += dx }
-        }
-    ) {
+    val cols = if (LocalWide.current) 6 else 3
+    val gw = ((cfg.screenWidthDp - 32 - 10 * (cols - 1)) / cols).dp
+    Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(APP_NAME.uppercase(), fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp, color = BLUE)
             RoundBtn("🔍", onSearch)
@@ -663,10 +794,14 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
                 if (list == null) item { Box(Modifier.fillMaxWidth().height(240.dp), Alignment.Center) { CircularProgressIndicator() } }
                 else if (list.isEmpty()) item { Text("No hay contenido en esta sección.", color = GRAY, modifier = Modifier.padding(16.dp)) }
                 else itemsIndexed(list) { idx, c ->
-                    CategoryRow(src, kind, c, idx == 0, onOpen) {
-                        Store.hide("${kind.name}|${c.id}")
-                        Toast.makeText(ctx, "Categoría oculta", Toast.LENGTH_SHORT).show()
-                    }
+                    CategoryRow(
+                        src, kind, c, idx == 0, onOpen,
+                        onHide = {
+                            Store.hide("${kind.name}|${c.id}")
+                            Toast.makeText(ctx, "Categoría oculta", Toast.LENGTH_SHORT).show()
+                        },
+                        onMore = { Nav.shelfCats[kind.name] = c.id }
+                    )
                 }
                 if (hiddenCount > 0) item {
                     TextButton(onClick = { Store.unhide("${kind.name}|") }, modifier = Modifier.padding(8.dp)) { Text("Mostrar $hiddenCount categorías ocultas", color = GRAY) }
@@ -676,7 +811,9 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
                 if (g == null) item { Box(Modifier.fillMaxWidth().height(240.dp), Alignment.Center) { CircularProgressIndicator() } }
                 else if (g.isEmpty()) item { Text("Esta categoría está vacía.", color = GRAY, modifier = Modifier.padding(16.dp)) }
                 else items(g.chunked(cols)) { row ->
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) { row.forEach { Poster(it, onOpen) } }
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        row.forEach { Poster(it, onOpen, gw) }
+                    }
                 }
             }
             item { Spacer(Modifier.height(100.dp)) }
@@ -685,7 +822,7 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
 }
 
 @Composable
-fun CategoryRow(src: Source, kind: Kind, cat: Category, hero: Boolean, onOpen: (Item) -> Unit, onHide: () -> Unit) {
+fun CategoryRow(src: Source, kind: Kind, cat: Category, hero: Boolean, onOpen: (Item) -> Unit, onHide: () -> Unit, onMore: () -> Unit) {
     val state by produceState<List<Item>?>(null, cat.id) {
         value = withContext(Dispatchers.IO) { runCatching { src.items(kind, cat.id) }.getOrDefault(emptyList()) }
     }
@@ -693,20 +830,40 @@ fun CategoryRow(src: Source, kind: Kind, cat: Category, hero: Boolean, onOpen: (
     if (loaded.isEmpty()) return
     Column {
         if (hero && kind != Kind.LIVE) Hero(loaded.firstOrNull { it.img.isNotBlank() } ?: loaded.first(), onOpen)
-        ItemRow(cat.name, loaded, onOpen, onHide)
+        ItemRow(cat.name, loaded, onOpen, onHide, onMore)
+    }
+}
+
+@Composable
+fun MoreTile(onClick: () -> Unit) {
+    val s = if (LocalWide.current) 1.3f else 1f
+    Box(
+        Modifier.width((120 * s).dp).height((180 * s).dp).clip(RoundedCornerShape(8.dp)).background(CARD)
+            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(8.dp)).focusBorder().clickable(onClick = onClick),
+        Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("›", fontSize = 34.sp, color = Color.White)
+            Text("Ver más", color = GRAY, fontSize = 13.sp)
+        }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ItemRow(title: String, list: List<Item>, onOpen: (Item) -> Unit, onLong: (() -> Unit)? = null) {
+fun ItemRow(title: String, list: List<Item>, onOpen: (Item) -> Unit, onLong: (() -> Unit)? = null, onMore: (() -> Unit)? = null) {
+    val more = onMore != null && list.size > 6
     Column {
-        Text(
-            title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
-            modifier = (if (onLong != null) Modifier.combinedClickable(onClick = {}, onLongClick = onLong) else Modifier).padding(start = 16.dp, top = 16.dp, bottom = 8.dp)
-        )
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = (if (onLong != null) Modifier.combinedClickable(onClick = {}, onLongClick = onLong) else Modifier).weight(1f)
+            )
+            if (more) Text("Ver más ›", color = BLUE, fontSize = 13.sp, modifier = Modifier.clickable { onMore?.invoke() }.padding(4.dp))
+        }
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(list.take(60)) { Poster(it, onOpen) }
+            items(if (more) list.take(6) else list.take(60)) { Poster(it, onOpen) }
+            if (more) item { MoreTile { onMore?.invoke() } }
         }
     }
 }
@@ -748,12 +905,12 @@ fun Hero(media: Item, onOpen: (Item) -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Poster(media: Item, onOpen: (Item) -> Unit) {
+fun Poster(media: Item, onOpen: (Item) -> Unit, width: Dp? = null) {
     val ctx = LocalContext.current
     val s = if (LocalWide.current) 1.3f else 1f
     val live = media.kind == Kind.LIVE
     Column(
-        Modifier.width(((if (live) 140 else 120) * s).dp).focusBorder().combinedClickable(
+        Modifier.width(width ?: ((if (live) 140 else 120) * s).dp).focusBorder().combinedClickable(
             onClick = { onOpen(media) },
             onLongClick = {
                 val on = Store.toggleFav(media)
@@ -763,7 +920,7 @@ fun Poster(media: Item, onOpen: (Item) -> Unit) {
         AsyncImage(
             model = media.img, contentDescription = media.name,
             contentScale = if (live) ContentScale.Fit else ContentScale.Crop,
-            modifier = Modifier.fillMaxWidth().height(((if (live) 80 else 180) * s).dp).clip(RoundedCornerShape(8.dp)).background(CARD)
+            modifier = Modifier.fillMaxWidth().height(if (width != null && !live) width * 1.5f else ((if (live) 80 else 180) * s).dp).clip(RoundedCornerShape(8.dp)).background(CARD)
         )
         Text(media.name, color = GRAY, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
     }
@@ -801,7 +958,7 @@ fun DetailScreen(src: Source, media: Item, onBack: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (media.kind == Kind.MOVIE) {
                         Button(onClick = { Playback.start(ctx, Play(listOf(src.url(media)), listOf(media.name), 0, media)) }, modifier = Modifier.height(48.dp)) { Text("▶  REPRODUCIR", fontWeight = FontWeight.Bold) }
-                        OutlinedButton(onClick = { download(src.url(media), media.name) }, modifier = Modifier.height(48.dp)) { Text("⬇ Descargar") }
+                        GlassButton("⬇  Descargar") { download(src.url(media), media.name) }
                     }
                     OutlinedButton(onClick = { Store.toggleFav(media) }, modifier = Modifier.height(48.dp)) { Text(if (fav) "♥" else "♡") }
                 }
@@ -819,7 +976,7 @@ fun DetailScreen(src: Source, media: Item, onBack: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("${e.num}. ${e.title}", color = if (playingHere && Playback.title == "T${e.season}·E${e.num} ${e.title}") ORANGE else GRAY, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { download(src.episodeUrl(e), "${media.name} T${e.season}E${e.num}") }) { Text("⬇") }
+                    GlassButton("⬇", compact = true, modifier = Modifier.padding(end = 12.dp)) { download(src.episodeUrl(e), "${media.name} T${e.season}E${e.num}") }
                 }
             }
         }
@@ -969,7 +1126,7 @@ fun PlayerSurface(modifier: Modifier, controller: Boolean = true, swipe: Boolean
                     val dy = e2.y - e1.y
                     val dx = e2.x - e1.x
                     if (Math.abs(dy) > 120 && Math.abs(dy) > Math.abs(dx) * 1.5f && Math.abs(velocityY) > 300) {
-                        Playback.zap(c, if (dy > 0) 1 else -1)
+                        Playback.zap(c, if ((dy < 0) == Store.swipeUpNext()) 1 else -1)
                         return true
                     }
                     return false
@@ -1015,6 +1172,24 @@ fun BoxScope.VideoOverlays() {
         Text(b, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 20.dp).background(Color(0x99000000), RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 6.dp))
     }
+    val np = Playback.nextPrompt
+    val pctx = LocalContext.current
+    LaunchedEffect(np) { if (np != null) { delay(15000); if (Playback.nextPrompt == np) Playback.nextPrompt = null } }
+    if (np != null) {
+        Column(
+            Modifier.align(Alignment.TopStart).padding(12.dp).background(Color(0xCC000000), RoundedCornerShape(14.dp))
+                .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(14.dp)).padding(12.dp)
+        ) {
+            Text("¿Descargar el siguiente episodio?", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text(np.title, color = GRAY, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 240.dp))
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassButton("⬇ Sí", compact = true) { Playback.downloadNext(pctx) }
+                GlassButton("No", compact = true) { Playback.nextPrompt = null }
+                GlassButton("Siempre", compact = true) { Store.setAutoDlNext(true); Playback.downloadNext(pctx) }
+            }
+        }
+    }
     val n = Playback.note
     if (n.isNotEmpty()) {
         Text(n, color = Color(0xFFFFB74D), fontSize = 12.sp,
@@ -1058,7 +1233,7 @@ fun ChannelPanel(modifier: Modifier) {
     val curId = Playback.current?.item?.id
     val idx = list.indexOfFirst { it.id == curId }
     val state = rememberLazyListState(initialFirstVisibleItemIndex = (idx - 2).coerceAtLeast(0))
-    Column(modifier.fillMaxHeight().width(300.dp).background(Color(0xF2121216))) {
+    Column(modifier.fillMaxHeight().width(300.dp).background(Color(0xF2000000))) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Canales", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             TextButton(onClick = { Playback.chanList = false }) { Text("✕", color = GRAY) }
@@ -1067,7 +1242,7 @@ fun ChannelPanel(modifier: Modifier) {
             itemsIndexed(list) { i, c ->
                 val on = c.id == curId
                 Row(
-                    Modifier.fillMaxWidth().background(if (on) Color(0xFF26262B) else Color.Transparent)
+                    Modifier.fillMaxWidth().background(if (on) Color(0xFF1C1C1C) else Color.Transparent)
                         .clickable { Playback.selectChannel(ctx, c) }.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1105,6 +1280,7 @@ fun FullscreenView() {
                 )
             }
         }
+        if (Playback.ctrl) VolumePill(Modifier.align(Alignment.TopEnd).padding(top = 64.dp, end = 16.dp))
         if (live && Playback.chanList) ChannelPanel(Modifier.align(Alignment.CenterEnd))
     }
 }
@@ -1129,19 +1305,36 @@ fun MiniBtn(label: String, big: Boolean = false, onClick: () -> Unit) {
 fun MiniPlayer(onExpand: () -> Unit) {
     val e = Playback.exo ?: return
     val ctx = LocalContext.current
+    val cfg = LocalConfiguration.current
+    val d = LocalDensity.current.density
+    val sw = cfg.screenWidthDp * d
+    val sh = cfg.screenHeightDp * d
+    val mw = 240f * d
+    val mh = 135f * d
+    var pos by remember { mutableStateOf(Nav.miniPos ?: Offset(sw - mw - 16f * d, sh - mh - 96f * d)) }
     val vis = remember { MutableTransitionState(false).apply { targetState = true } }
     var show by remember { mutableStateOf(true) }
     var tick by remember { mutableStateOf(0) }
     LaunchedEffect(show, tick) { if (show) { delay(3000); show = false } }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
+    val px = pos.x.coerceIn(0f, (sw - mw).coerceAtLeast(0f))
+    val py = pos.y.coerceIn(0f, (sh - mh).coerceAtLeast(0f))
+    Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(
             visibleState = vis,
-            modifier = Modifier.padding(end = 16.dp, bottom = if (LocalWide.current) 16.dp else 96.dp),
+            modifier = Modifier.offset { IntOffset(px.roundToInt(), py.roundToInt()) }.pointerInput(sw, sh) {
+                detectDragGestures(onDragEnd = { Nav.miniPos = pos }) { change, drag ->
+                    change.consume()
+                    pos = Offset(
+                        (pos.x + drag.x).coerceIn(0f, (sw - mw).coerceAtLeast(0f)),
+                        (pos.y + drag.y).coerceIn(0f, (sh - mh).coerceAtLeast(0f))
+                    )
+                }
+            },
             enter = fadeIn() + scaleIn(initialScale = 0.3f, transformOrigin = TransformOrigin(0.5f, 0f)) + slideInVertically { -it / 3 }
         ) {
             Box(
                 Modifier.width(240.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(Color.Black)
-                    .border(1.dp, Color(0xFF2A2A30), RoundedCornerShape(14.dp))
+                    .border(1.dp, Color(0xFF242424), RoundedCornerShape(14.dp))
             ) {
                 PlayerSurface(Modifier.fillMaxSize(), controller = false)
                 Box(Modifier.fillMaxSize().clickable { if (!show) show = true else onExpand() })
@@ -1173,5 +1366,37 @@ fun GenericExpanded() {
             Spacer(Modifier.height(16.dp))
             OutlinedButton(onClick = { Playback.stop() }) { Text("Cerrar reproducción") }
         }
+    }
+}
+
+
+@Composable
+fun GlassButton(text: String, modifier: Modifier = Modifier, compact: Boolean = false, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(if (compact) 18.dp else 24.dp)
+    Box(
+        modifier.clip(shape)
+            .background(Brush.horizontalGradient(listOf(Color(0x66FF6A00), Color(0x440063E5))))
+            .border(1.dp, Color(0x77FFFFFF), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (compact) 12.dp else 18.dp, vertical = if (compact) 6.dp else 11.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = if (compact) 13.sp else 14.sp)
+    }
+}
+
+@Composable
+fun VolumePill(modifier: Modifier) {
+    val ctx = LocalContext.current
+    val am = remember { ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val max = remember { am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+    var vol by remember { mutableStateOf(am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()) }
+    LaunchedEffect(Unit) { while (true) { vol = am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat(); delay(600) } }
+    Row(modifier.background(Color(0x99000000), RoundedCornerShape(24.dp)).padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (vol <= 0f) "🔇" else if (vol < max / 2f) "🔉" else "🔊", fontSize = 16.sp)
+        Slider(
+            value = vol, onValueChange = { vol = it; am.setStreamVolume(AudioManager.STREAM_MUSIC, it.roundToInt(), 0) },
+            valueRange = 0f..max.toFloat(), modifier = Modifier.width(150.dp)
+        )
     }
 }

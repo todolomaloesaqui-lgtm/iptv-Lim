@@ -1,6 +1,8 @@
 package com.orlando.iptv
 
 import android.content.Context
+import android.content.Intent
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -14,8 +16,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+
+data class NextDl(val url: String, val title: String)
 
 val RESIZE_LABELS = listOf("Automático", "Ajustar", "Zoom", "Estirar")
 
@@ -30,11 +35,12 @@ object Nav {
     var liveAz by mutableStateOf(false)
     var guide by mutableStateOf(false)
     var navExpanded by mutableStateOf(true)
+    var miniPos: androidx.compose.ui.geometry.Offset? = null
     val shelfCats = mutableStateMapOf<String, String>()
     private val states = HashMap<String, LazyListState>()
     fun listState(k: String): LazyListState = states.getOrPut(k) { LazyListState() }
     fun reset() {
-        sec = Section.LIVE; searching = false; searchQ = ""; liveCat = null; liveQuery = ""; liveSearch = false; liveAz = false; guide = false; navExpanded = true; shelfCats.clear()
+        sec = Section.LIVE; searching = false; searchQ = ""; liveCat = null; liveQuery = ""; liveSearch = false; liveAz = false; guide = false; navExpanded = true; shelfCats.clear(); miniPos = null
         states.clear()
     }
 }
@@ -51,6 +57,10 @@ object Playback {
     var banner by mutableStateOf("")
     var resize by mutableStateOf(0)
     var ctrl by mutableStateOf(true)
+    var nextPrompt by mutableStateOf<NextDl?>(null)
+    var curIndex = 0
+    var appCtx: Context? = null
+    private var svcOn = false
     var chanList by mutableStateOf(false)
     var videoRatio by mutableStateOf(0f)
     var src: Source? = null
@@ -61,14 +71,22 @@ object Playback {
         val rf = DefaultRenderersFactory(c.applicationContext)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
+        val sec = Store.bufferSec()
+        val lc = if (sec >= 10) DefaultLoadControl.Builder().setBufferDurationsMs(sec * 1000, sec * 1000, 2500, 5000).build() else DefaultLoadControl()
         val p = ExoPlayer.Builder(c.applicationContext, rf)
             .setMediaSourceFactory(DefaultMediaSourceFactory(Dl.cacheFactory(c)))
+            .setLoadControl(lc)
             .build()
-        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setPreferredAudioLanguage("es").setPreferredTextLanguage("es").build()
+        val tp = p.trackSelectionParameters.buildUpon()
+        if (Store.audioLang().isNotEmpty()) tp.setPreferredAudioLanguage(Store.audioLang())
+        if (Store.subLang().isNotEmpty()) tp.setPreferredTextLanguage(Store.subLang())
+        p.trackSelectionParameters = tp.build()
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 mediaItem?.mediaMetadata?.title?.toString()?.let { title = it }
+                exo?.let { curIndex = it.currentMediaItemIndex }
+                checkNext()
             }
             override fun onTracksChanged(tracks: Tracks) {
                 val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
@@ -95,8 +113,12 @@ object Playback {
         e.prepare()
         e.playWhenReady = true
         title = p.titles.getOrElse(p.index) { "" }
+        appCtx = c.applicationContext
+        curIndex = p.index
         current = p
         if (expand) expanded = true
+        startSvc(c.applicationContext)
+        checkNext()
     }
 
     fun collapse() { expanded = false; fs = false; chanList = false }
@@ -127,6 +149,53 @@ object Playback {
         banner = "${n + 1}   ${ch.name}"
     }
 
+    private fun startSvc(c: Context) {
+        if (!svcOn) {
+            try { c.startService(Intent(c, PlaybackService::class.java)); svcOn = true } catch (e: Exception) { }
+        }
+    }
+
+    fun setVideoEnabled(on: Boolean) {
+        val e = exo ?: return
+        e.trackSelectionParameters = e.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !on).build()
+    }
+
+    fun applyTrackPrefs() {
+        val e = exo ?: return
+        val tp = e.trackSelectionParameters.buildUpon()
+        tp.setPreferredAudioLanguage(Store.audioLang().ifEmpty { null })
+        tp.setPreferredTextLanguage(Store.subLang().ifEmpty { null })
+        e.trackSelectionParameters = tp.build()
+    }
+
+    fun rebuildIfIdle() {
+        if (current == null) { exo?.release(); exo = null }
+    }
+
+    fun checkNext() {
+        nextPrompt = null
+        val p = current ?: return
+        val item = p.item ?: return
+        if (p.live || item.kind != Kind.SERIES) return
+        val ni = curIndex + 1
+        if (ni !in p.urls.indices) return
+        val d = NextDl(p.urls[ni], (item.name + " " + p.titles.getOrElse(ni) { "" }).trim())
+        val ctx = appCtx ?: return
+        if (Store.autoDlNext()) {
+            Dl.download(ctx, d.url, d.title)
+            banner = "Descargando el siguiente episodio"
+        } else {
+            nextPrompt = d
+        }
+    }
+
+    fun downloadNext(c: Context) {
+        val d = nextPrompt ?: return
+        Dl.download(c, d.url, d.title)
+        nextPrompt = null
+        banner = "Descargando: " + d.title
+    }
+
     fun saveHist() {
         val p = current ?: return
         if (p.live) return
@@ -141,6 +210,8 @@ object Playback {
     fun stop() {
         saveHist()
         exo?.release(); exo = null
-        current = null; expanded = false; fs = false; chanList = false; playing = false; note = ""; banner = ""
+        appCtx?.let { it.stopService(Intent(it, PlaybackService::class.java)) }
+        svcOn = false
+        current = null; expanded = false; fs = false; chanList = false; playing = false; note = ""; banner = ""; nextPrompt = null
     }
 }

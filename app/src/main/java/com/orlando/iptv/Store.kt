@@ -18,6 +18,7 @@ import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadNotificationHelper
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
+import androidx.media3.exoplayer.scheduler.Requirements
 import androidx.media3.exoplayer.scheduler.Scheduler
 import org.json.JSONArray
 import org.json.JSONObject
@@ -48,8 +49,11 @@ object Store {
     val hidden = mutableStateListOf<String>()
     val mv = mutableStateListOf<Item>()
 
+    var cacheDir: File = File("/data/local/tmp")
+
     fun init(c: Context) {
         p = c.getSharedPreferences("iptv", Context.MODE_PRIVATE)
+        cacheDir = c.cacheDir
         favs.clear(); hist.clear(); hidden.clear(); mv.clear()
         runCatching { val a = JSONArray(p.getString("hidden", "[]")); for (i in 0 until a.length()) hidden.add(a.getString(i)) }
         runCatching { val a = JSONArray(p.getString("favs", "[]")); for (i in 0 until a.length()) favs.add(itemOf(a.getJSONObject(i))) }
@@ -71,10 +75,30 @@ object Store {
         p.edit().putString("type", type).putString("url", url).putString("user", user).putString("pass", pass).apply()
     }
 
+    fun bufferSec(): Int = p.getInt("bufferSec", 0)
+    fun setBufferSec(v: Int) { p.edit().putInt("bufferSec", v).apply() }
+    fun refreshHours(): Int = p.getInt("refreshHours", 24)
+    fun setRefreshHours(v: Int) { p.edit().putInt("refreshHours", v).apply() }
+    fun autoDlNext(): Boolean = p.getBoolean("autoDlNext", false)
+    fun setAutoDlNext(v: Boolean) { p.edit().putBoolean("autoDlNext", v).apply() }
+    fun wifiOnly(): Boolean = p.getBoolean("wifiOnly", false)
+    fun setWifiOnly(v: Boolean) { p.edit().putBoolean("wifiOnly", v).apply() }
+    fun bgPlay(): Boolean = p.getBoolean("bgPlay", true)
+    fun setBgPlay(v: Boolean) { p.edit().putBoolean("bgPlay", v).apply() }
+    fun pipOnLeave(): Boolean = p.getBoolean("pip", true)
+    fun setPipOnLeave(v: Boolean) { p.edit().putBoolean("pip", v).apply() }
+    fun swipeUpNext(): Boolean = p.getBoolean("swipeUpNext", true)
+    fun setSwipeUpNext(v: Boolean) { p.edit().putBoolean("swipeUpNext", v).apply() }
+    fun audioLang(): String = p.getString("audioLang", "es") ?: "es"
+    fun setAudioLang(v: String) { p.edit().putString("audioLang", v).apply() }
+    fun subLang(): String = p.getString("subLang", "es") ?: "es"
+    fun setSubLang(v: String) { p.edit().putString("subLang", v).apply() }
+    fun clearApiCache() { File(cacheDir, "api").deleteRecursively(); File(cacheDir, "m3u").deleteRecursively() }
+
     fun resizeMode(): Int = p.getInt("resize", 0)
     fun setResizeMode(v: Int) { p.edit().putInt("resize", v).apply() }
 
-    fun logout() { p.edit().clear().apply(); favs.clear(); hist.clear(); hidden.clear(); mv.clear() }
+    fun logout() { p.edit().clear().apply(); favs.clear(); hist.clear(); hidden.clear(); mv.clear(); clearApiCache() }
 
     private fun saveHidden() { p.edit().putString("hidden", JSONArray(hidden.toList()).toString()).apply() }
     fun hide(key: String) { if (key !in hidden) hidden.add(key); saveHidden() }
@@ -113,13 +137,22 @@ object Dl {
     }
 
     @Synchronized fun manager(c: Context): DownloadManager {
-        if (mgr == null) mgr = DownloadManager(c.applicationContext, database(c), cache(c), http(), Executors.newFixedThreadPool(2))
+        if (mgr == null) {
+            mgr = DownloadManager(c.applicationContext, database(c), cache(c), http(), Executors.newFixedThreadPool(2))
+            mgr!!.requirements = Requirements(if (Store.wifiOnly()) Requirements.NETWORK_UNMETERED else Requirements.NETWORK)
+        }
         return mgr!!
     }
 
     fun cacheFactory(c: Context) = CacheDataSource.Factory().setCache(cache(c)).setUpstreamDataSourceFactory(http()).setCacheWriteDataSinkFactory(null)
 
     fun notifications(c: Context) = DownloadNotificationHelper(c, "dl")
+
+    fun applyRequirements(c: Context) {
+        manager(c).requirements = Requirements(if (Store.wifiOnly()) Requirements.NETWORK_UNMETERED else Requirements.NETWORK)
+    }
+
+    fun removeAll(c: Context) = DownloadService.sendRemoveAllDownloads(c, DlService::class.java, false)
 
     fun download(c: Context, url: String, title: String) {
         val req = DownloadRequest.Builder(url, Uri.parse(url)).setData(title.toByteArray()).build()
