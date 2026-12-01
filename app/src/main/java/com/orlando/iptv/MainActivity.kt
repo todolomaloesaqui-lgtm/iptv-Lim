@@ -115,7 +115,7 @@ val ORANGE = Color(0xFFFF6A00)
 val LocalWide = compositionLocalOf { false }
 
 enum class Section(val icon: String, val label: String) {
-    LIVE("📺", "TV en vivo"), MOVIES("🎬", "Películas"), SERIES("🎞️", "Series"), DOWNLOADS("⬇️", "Descargas"), SETTINGS("⚙️", "Ajustes")
+    HOME("⌂", "Inicio"), LIVE("📺", "TV en vivo"), MOVIES("🎬", "Películas"), SERIES("🎞️", "Series"), DOWNLOADS("⬇️", "Descargas"), SETTINGS("⚙️", "Ajustes")
 }
 
 fun Section.kind() = when (this) { Section.MOVIES -> Kind.MOVIE; Section.SERIES -> Kind.SERIES; else -> Kind.LIVE }
@@ -304,6 +304,61 @@ fun Login(onOk: (Source) -> Unit) {
 }
 
 @Composable
+fun HomeDashboard(onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onNavigate: (Section) -> Unit) {
+    val history = Store.hist.toList().take(12)
+    val favorites = Store.favs.toList().take(20)
+    val recentItems = history.map { it.item }.distinctBy { it.kind to it.id }
+    Column(Modifier.fillMaxSize().background(BG)) {
+        LazyColumn(contentPadding = PaddingValues(bottom = 104.dp)) {
+            item {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 20.dp)) {
+                    Text("LUMIO", color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+                    Text("Inicio", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                    Text("Retoma lo que estabas viendo o explora tu biblioteca", color = GRAY, fontSize = 13.sp)
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HomeShortcut("TV en vivo", "◉", Section.LIVE, onNavigate, Modifier.weight(1f))
+                    HomeShortcut("Películas", "▣", Section.MOVIES, onNavigate, Modifier.weight(1f))
+                    HomeShortcut("Series", "▤", Section.SERIES, onNavigate, Modifier.weight(1f))
+                }
+            }
+            if (history.isNotEmpty()) item {
+                Text("CONTINUAR VIENDO", color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.padding(start = 16.dp, top = 22.dp, bottom = 8.dp))
+                ResumeRow(history, onPlay)
+            }
+            if (recentItems.isNotEmpty()) item {
+                Text("VISTO RECIENTEMENTE", color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp))
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(recentItems) { Poster(it, onOpen) }
+                }
+            }
+            if (favorites.isNotEmpty()) item {
+                Text("TUS FAVORITOS", color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp))
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(favorites) { Poster(it, onOpen) }
+                }
+            }
+            if (history.isEmpty() && favorites.isEmpty()) item {
+                Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Tu Inicio se llenará con tu historial y favoritos", color = GRAY, fontSize = 14.sp)
+                    Text("Explora TV en vivo, películas y series para comenzar", color = Color(0xFF777777), fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeShortcut(title: String, glyph: String, section: Section, onNavigate: (Section) -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier.clip(RoundedCornerShape(14.dp)).background(Color(0xFF161616)).border(1.dp, Color(0xFF2A2A2A), RoundedCornerShape(14.dp)).clickable { onNavigate(section) }.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(glyph, color = Color.White, fontSize = 21.sp)
+        Text(title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 5.dp), maxLines = 1)
+    }
+}
+
+@Composable
 fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: () -> Unit, onRefresh: () -> Unit, onLogout: () -> Unit) {
     val hasSeries by produceState(src !is M3u, src) {
         value = withContext(Dispatchers.IO) { runCatching { (src as? M3u)?.hasSeries() ?: true }.getOrDefault(false) }
@@ -317,6 +372,7 @@ fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: (
     val content: @Composable () -> Unit = {
         if (Nav.searching) Search(src, onOpen) { Nav.searching = false }
         else when (Nav.sec) {
+            Section.HOME -> HomeDashboard(onOpen, onPlay) { Nav.sec = it; Nav.searching = false }
             Section.LIVE -> LiveScreen(src, onMulti)
             Section.DOWNLOADS -> Downloads(onPlay)
             Section.SETTINGS -> SettingsScreen(onRefresh, onLogout)
@@ -372,6 +428,11 @@ fun NavIcon(sec: Section, color: Color, dp: Dp = 24.dp) {
         val st = Stroke(width = 1.8f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
         fun o(x: Float, y: Float) = Offset(x * u, y * u)
         when (sec) {
+            Section.HOME -> {
+                val p = Path().apply { moveTo(3f * u, 11f * u); lineTo(12f * u, 3.5f * u); lineTo(21f * u, 11f * u); lineTo(18.5f * u, 11f * u); lineTo(18.5f * u, 20f * u); lineTo(5.5f * u, 20f); lineTo(5.5f * u, 11f); close() }
+                drawPath(p, color, style = st)
+                drawRoundRect(color, o(9f, 13f), Size(6f * u, 7f * u), CornerRadius(1f * u), style = st)
+            }
             Section.LIVE -> {
                 drawRoundRect(color, o(3f, 5f), Size(18f * u, 12f * u), CornerRadius(2.5f * u), style = st)
                 drawLine(color, o(9f, 20.5f), o(15f, 20.5f), st.width, StrokeCap.Round)

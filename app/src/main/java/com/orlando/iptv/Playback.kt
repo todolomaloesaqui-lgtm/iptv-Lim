@@ -26,7 +26,7 @@ val RESIZE_LABELS = listOf("Automático", "Ajustar", "Zoom", "Estirar")
 
 /** Estado de navegación que sobrevive al abrir y cerrar pantallas (para volver a la misma sección). */
 object Nav {
-    var sec by mutableStateOf(Section.LIVE)
+    var sec by mutableStateOf(Section.HOME)
     var searching by mutableStateOf(false)
     var searchQ by mutableStateOf("")
     var liveCat by mutableStateOf<String?>(null)
