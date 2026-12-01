@@ -172,7 +172,7 @@ private fun StatusPill(text: String) {
 private fun AudioAutoPill(modifier: Modifier, onClick: () -> Unit) {
     Box(modifier, contentAlignment = Alignment.Center) {
         Column(
-            modifier = Modifier.background(Color.White, RoundedCornerShape(28.dp)).padding(horizontal = 18.dp, vertical = 20.dp).clickable(onClick),
+            modifier = Modifier.background(Color.White, RoundedCornerShape(28.dp)).padding(horizontal = 18.dp, vertical = 20.dp).clickable(onClick = onClick),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("♫", color = Color.Black, fontSize = 28.sp)
