@@ -109,9 +109,9 @@ import kotlinx.coroutines.withContext
 const val APP_NAME = "Lumio"
 val BG = Color(0xFF000000)
 val CARD = Color(0xFF121212)
-val BLUE = Color(0xFF0063E5)
+val BLUE = Color(0xFFE50914) // LUMIO red accent
 val GRAY = Color(0xFFCACACA)
-val ORANGE = Color(0xFFFF6A00)
+val ORANGE = Color(0xFFE50914) // LUMIO red accent
 val LocalWide = compositionLocalOf { false }
 
 enum class Section(val icon: String, val label: String) {
@@ -352,7 +352,7 @@ fun HomeDashboard(onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onNavigate: (S
 
 @Composable
 private fun HomeShortcut(title: String, glyph: String, section: Section, onNavigate: (Section) -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier.clip(RoundedCornerShape(14.dp)).background(Color(0xFF161616)).border(1.dp, Color(0xFF2A2A2A), RoundedCornerShape(14.dp)).clickable { onNavigate(section) }.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(modifier.clip(RoundedCornerShape(14.dp)).background(Color(0xFF1B080A)).border(1.dp, Color(0xFF3A1518), RoundedCornerShape(14.dp)).clickable { onNavigate(section) }.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(glyph, color = Color.White, fontSize = 21.sp)
         Text(title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 5.dp), maxLines = 1)
     }
@@ -475,7 +475,7 @@ fun FloatingNav(sections: List<Section>, sel: Section, onSel: (Section) -> Unit)
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomStart) {
         Row(
             Modifier.padding(start = start, bottom = 12.dp).navigationBarsPadding()
-                .clip(RoundedCornerShape(36.dp)).background(Color(0xEE0A0A0A)).border(1.dp, Color(0xFF242424), RoundedCornerShape(36.dp)).padding(6.dp),
+                .clip(RoundedCornerShape(36.dp)).background(Color(0xEE0A0A0A)).border(1.dp, Color(0xFF351215), RoundedCornerShape(36.dp)).padding(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             sections.forEach { t ->
@@ -486,7 +486,7 @@ fun FloatingNav(sections: List<Section>, sel: Section, onSel: (Section) -> Unit)
                 ) {
                     val on = t == sel
                     Box(
-                        Modifier.width(52.dp).clip(RoundedCornerShape(28.dp)).background(if (on) Color(0xFF262626) else Color.Transparent)
+                        Modifier.width(52.dp).clip(RoundedCornerShape(28.dp)).background(if (on) Color(0xFF341216) else Color.Transparent)
                             .clickable { if (!expanded) Nav.navExpanded = true else onSel(t) }.padding(vertical = 12.dp),
                         contentAlignment = Alignment.Center
                     ) { NavIcon(t, if (on) Color.White else Color(0xFF8A8A8A)) }
@@ -513,7 +513,7 @@ fun SettingSwitch(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
 fun OptChip(label: String, on: Boolean, onClick: () -> Unit) {
     Text(
         label, color = if (on) Color.White else GRAY, fontSize = 13.sp,
-        modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) BLUE else Color(0xFF111111)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp)
+        modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) BLUE else Color(0xFF140707)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp)
     )
 }
 
@@ -597,7 +597,7 @@ fun SettingsScreen(onRefresh: () -> Unit, onLogout: () -> Unit) {
 
 @Composable
 fun RoundBtn(icon: String, onClick: () -> Unit) {
-    Box(Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF111111)).clickable(onClick = onClick), Alignment.Center) { Text(icon, fontSize = 18.sp) }
+    Box(Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF140707)).clickable(onClick = onClick), Alignment.Center) { Text(icon, fontSize = 18.sp) }
 }
 
 @Composable
@@ -644,7 +644,7 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
         if (s != null) {
             VideoArea(onCollapse = { Playback.collapse(); Nav.guide = false })
             val num = (sh?.indexOfFirst { it.id == s.id } ?: -1) + 1
-            Row(Modifier.fillMaxWidth().background(Color(0xFF111111)).padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().background(Color(0xFF140707)).padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (num > 0) {
                     Box(Modifier.background(ORANGE, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp)) {
                         Text("$num", color = Color.White, fontWeight = FontWeight.Bold)
@@ -663,7 +663,7 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
                         Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
                     }.padding(8.dp)
                 )
-                Row(Modifier.background(Color(0xFF1C1C1C), RoundedCornerShape(24.dp)).padding(4.dp)) {
+                Row(Modifier.background(Color(0xFF2A1013), RoundedCornerShape(24.dp)).padding(4.dp)) {
                     ToggleIcon("📺", !Nav.guide) { Nav.guide = false }
                     ToggleIcon("🗓️", Nav.guide) { Nav.guide = true }
                 }
@@ -742,8 +742,8 @@ fun ChannelCard(src: Source, c: Item, num: Int, onClick: () -> Unit) {
     val nowSec = System.currentTimeMillis() / 1000
     val shape = RoundedCornerShape(20.dp)
     Column(
-        Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(shape).border(1.dp, Color(0xFF242424), shape)
-            .background(Color(0xFF050505)).focusBorder().clickable(onClick = onClick).padding(14.dp)
+        Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(shape).border(1.dp, Color(0xFF351215), shape)
+            .background(Color(0xFF080303)).focusBorder().clickable(onClick = onClick).padding(14.dp)
     ) {
         Row(verticalAlignment = Alignment.Top) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -762,7 +762,7 @@ fun ChannelCard(src: Source, c: Item, num: Int, onClick: () -> Unit) {
                     }
                     Spacer(Modifier.height(8.dp))
                     val frac = ((nowSec - now.start).toFloat() / (now.stop - now.start).coerceAtLeast(1)).coerceIn(0f, 1f)
-                    LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().height(3.dp), color = Color.White, trackColor = Color(0xFF1C1C1C))
+                    LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().height(3.dp), color = ORANGE, trackColor = Color(0xFF2A1013)
                 } else {
                     Text("En vivo", color = ORANGE, fontSize = 13.sp)
                 }
@@ -782,7 +782,7 @@ fun ChannelCompact(c: Item, selected: Boolean, onClick: () -> Unit) {
     val nowTitle = EpgCache.get(c.id)?.firstOrNull()?.title
     Row(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp))
-            .background(if (selected) Color(0xFF1C1C1C) else Color.Transparent).focusBorder().clickable(onClick = onClick).padding(10.dp),
+            .background(if (selected) Color(0xFF2A1013) else Color.Transparent).focusBorder().clickable(onClick = onClick).padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         AsyncImage(model = c.img, contentDescription = null, contentScale = ContentScale.Fit,
@@ -827,7 +827,7 @@ fun ChipBar(names: List<String>, selIndex: Int, onPick: (Int) -> Unit) {
             val on = i == selIndex
             Text(
                 n, color = if (on) Color.White else GRAY, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1,
-                modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) BLUE else Color(0xFF111111)).clickable { onPick(i) }.padding(horizontal = 14.dp, vertical = 8.dp)
+                modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) BLUE else Color(0xFF140707)).clickable { onPick(i) }.padding(horizontal = 14.dp, vertical = 8.dp)
             )
         }
     }
@@ -1029,7 +1029,7 @@ fun DetailHero(media: Item, d: Detail?, rating: String, onBack: () -> Unit) {
                     if (year.isNotBlank()) Text(year, color = GRAY, fontSize = 16.sp)
                     if (rating.isNotBlank()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("★", color = Color(0xFFFFB300), fontSize = 16.sp)
+                            Text("★", color = Color(0xFFE50914), fontSize = 16.sp)
                             Spacer(Modifier.width(4.dp))
                             Text(rating, color = GRAY, fontSize = 16.sp)
                         }
@@ -1321,7 +1321,7 @@ fun BoxScope.VideoOverlays() {
     }
     val n = Playback.note
     if (n.isNotEmpty()) {
-        Text(n, color = Color(0xFFFFB74D), fontSize = 12.sp,
+        Text(n, color = Color(0xFFE50914), fontSize = 12.sp,
             modifier = Modifier.align(Alignment.BottomStart).padding(8.dp).background(Color(0xAA000000), RoundedCornerShape(6.dp)).padding(6.dp))
     }
 }
@@ -1362,7 +1362,7 @@ fun ChannelPanel(modifier: Modifier) {
             itemsIndexed(list) { i, c ->
                 val on = c.id == curId
                 Row(
-                    Modifier.fillMaxWidth().background(if (on) Color(0xFF1C1C1C) else Color.Transparent)
+                    Modifier.fillMaxWidth().background(if (on) Color(0xFF2A1013) else Color.Transparent)
                         .clickable { Playback.selectChannel(ctx, c) }.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1711,7 +1711,7 @@ fun MiniPlayer(onExpand: () -> Unit) {
         ) {
             Box(
                 Modifier.width(240.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(Color.Black)
-                    .border(1.dp, Color(0xFF242424), RoundedCornerShape(14.dp))
+                    .border(1.dp, Color(0xFF351215), RoundedCornerShape(14.dp))
             ) {
                 PlayerSurface(Modifier.fillMaxSize(), controller = false)
                 Box(Modifier.fillMaxSize().clickable { if (!show) show = true else onExpand() })

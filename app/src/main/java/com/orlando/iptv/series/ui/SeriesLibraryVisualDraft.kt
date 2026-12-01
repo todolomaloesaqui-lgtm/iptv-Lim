@@ -27,13 +27,13 @@ fun SeriesLibraryVisualDraft(
     onSeriesSelected: (SeriesPosterUi) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(modifier.background(Color(0xFF101114)).fillMaxSize().then(modifier).padding(16.dp)) {
+    Column(modifier.background(Color(0xFF080303)).fillMaxSize().then(modifier).padding(16.dp)) {
         Text("Series", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(categories) { category ->
                 AssistChip(onClick = { }, label = { Text(category) }, colors = AssistChipDefaults.assistChipColors(
-                    containerColor = Color(0xFF29262B), labelColor = Color.White
+                    containerColor = Color(0xFF351215), labelColor = Color.White
                 ))
             }
         }
@@ -54,7 +54,7 @@ private fun PosterRow(title: String, posters: List<SeriesPosterUi>, onSelect: (S
             items(posters) { poster ->
                 Column(Modifier.width(118.dp)) {
                     // Image slot intentionally uses a safe placeholder until connected to the app's image loader/model.
-                    Box(Modifier.fillMaxWidth().height(170.dp).background(Color(0xFF302D32), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxWidth().height(170.dp).background(Color(0xFF21090C), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
                         Text("POSTER", color = Color(0xFFAAA5AE), fontSize = 12.sp)
                     }
                     Spacer(Modifier.height(7.dp))

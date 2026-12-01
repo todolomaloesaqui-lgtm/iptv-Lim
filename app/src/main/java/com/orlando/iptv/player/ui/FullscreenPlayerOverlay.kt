@@ -57,7 +57,7 @@ fun FullscreenPlayerOverlay(
 ) {
     val white = Color(0xFFF7F7F8)
     val muted = Color(0xFFB9BBC1)
-    val accent = Color(0xFFE85A6B)
+    val accent = Color(0xFFE50914)
     val glass = Color(0x990D0E11)
 
     Box(modifier = modifier.fillMaxSize().background(Color.Transparent)) {
@@ -149,7 +149,7 @@ fun FullscreenPlayerOverlay(
 private fun PlayerIcon(
     glyph: String, label: String, onClick: () -> Unit,
     size: androidx.compose.ui.unit.Dp = 42.dp,
-    accent: Color = Color(0xFFE85A6B), prominent: Boolean = false
+    accent: Color = Color(0xFFE50914), prominent: Boolean = false
 ) {
     IconButton(onClick = onClick, modifier = Modifier.size(size)) {
         Box(
@@ -177,7 +177,7 @@ private fun VolumeControl(volume: Float, onVolumeChange: (Float) -> Unit) {
     Column(Modifier.width(76.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text("◖♪", color = Color.White, fontSize = 18.sp)
         Slider(value = volume.coerceIn(0f, 1f), onValueChange = onVolumeChange,
-            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color(0xFFE85A6B), inactiveTrackColor = Color(0xFF5A5B60)))
+            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color(0xFFE50914), inactiveTrackColor = Color(0xFF5A5B60)))
         Text("${(volume.coerceIn(0f, 1f) * 100).toInt()}%", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 10.sp)
     }
 }
