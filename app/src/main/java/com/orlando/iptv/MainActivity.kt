@@ -12,6 +12,10 @@ import android.util.Rational
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.media.AudioManager
+import android.provider.Settings
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.media3.common.C
+import androidx.media3.common.TrackSelectionOverride
 import android.view.View
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -125,7 +129,10 @@ class MainActivity : ComponentActivity() {
         Store.init(this)
         Playback.resize = Store.resizeMode()
         if (Build.VERSION.SDK_INT >= 28) {
-            window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
         if (Build.VERSION.SDK_INT >= 33) notif.launch(Manifest.permission.POST_NOTIFICATIONS)
         setContent { MaterialTheme(colorScheme = darkColorScheme(primary = BLUE, background = BG, surface = BG)) { App() } }
@@ -191,6 +198,7 @@ fun App() {
     LaunchedEffect(fsNow) {
         val w = act?.window
         if (w != null) {
+            WindowCompat.setDecorFitsSystemWindows(w, !fsNow)
             val ctl = WindowCompat.getInsetsController(w, w.decorView)
             if (fsNow) {
                 ctl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -198,6 +206,13 @@ fun App() {
             } else {
                 ctl.show(WindowInsetsCompat.Type.systemBars())
             }
+        }
+    }
+    val playerUi = cur != null && (Playback.expanded || fsNow)
+    LaunchedEffect(Playback.bright, playerUi) {
+        val w = act?.window
+        if (w != null) w.attributes = w.attributes.apply {
+            screenBrightness = if (playerUi && Playback.bright >= 0f) Playback.bright else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         }
     }
     BackHandler(enabled = Playback.chanList || Playback.fs || Playback.expanded || detail != null || multi) {
@@ -992,7 +1007,7 @@ fun EpisodeRow(media: Item, e: Episode, cur: Boolean, onPlay: () -> Unit, onDown
             )
             if (e.duration.isNotBlank()) Text(e.duration, color = GRAY, fontSize = 13.sp)
         }
-        GlassButton("⬇", compact = true, modifier = Modifier.padding(horizontal = 8.dp), onClick = onDownload)
+        DownloadButton(null, compact = true, modifier = Modifier.padding(horizontal = 8.dp), onClick = onDownload)
         Box(Modifier.size(34.dp).clip(CircleShape).background(Color(0xFFBDBDBD)), Alignment.Center) {
             Text("▶", color = Color.Black, fontSize = 13.sp)
         }
@@ -1036,7 +1051,7 @@ fun DetailScreen(src: Source, media: Item, onBack: () -> Unit) {
                                 onClick = { Playback.start(ctx, Play(listOf(src.url(media)), listOf(media.name), 0, media)) },
                                 modifier = Modifier.height(46.dp)
                             ) { Text("▶  Reproducir", fontWeight = FontWeight.Bold) }
-                            GlassButton("⬇  Descargar") { download(src.url(media), media.name) }
+                            DownloadButton("Descargar") { download(src.url(media), media.name) }
                         } else if (eps.isNotEmpty()) {
                             Button(onClick = { playFrom(0) }, modifier = Modifier.height(46.dp)) { Text("▶  Ver ahora", fontWeight = FontWeight.Bold) }
                         }
@@ -1196,46 +1211,16 @@ fun Tile(url: String, name: String, active: Boolean, onClick: () -> Unit, onRemo
 
 
 @Composable
-fun PlayerSurface(modifier: Modifier, controller: Boolean = true, swipe: Boolean = false, fullscreen: Boolean = false) {
+fun PlayerSurface(modifier: Modifier, controller: Boolean = false, swipe: Boolean = false, fullscreen: Boolean = false, screenRatio: Float = 0f) {
     val ctx = LocalContext.current
-    val cfg = LocalConfiguration.current
     val e = Playback.exo ?: Playback.player(ctx)
     AndroidView(
-        factory = { c ->
-            val live = Playback.current?.live == true
-            val det = GestureDetector(c, object : GestureDetector.SimpleOnGestureListener() {
-                override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-                    if (e1 == null) return false
-                    val dy = e2.y - e1.y
-                    val dx = e2.x - e1.x
-                    if (Math.abs(dy) > 120 && Math.abs(dy) > Math.abs(dx) * 1.5f && Math.abs(velocityY) > 300) {
-                        Playback.zap(c, if ((dy < 0) == Store.swipeUpNext()) 1 else -1)
-                        return true
-                    }
-                    return false
-                }
-            })
-            PlayerView(c).apply {
-                player = e
-                keepScreenOn = true
-                setShowSubtitleButton(true)
-                setShowNextButton(!live)
-                setShowPreviousButton(!live)
-                setRepeatToggleModes(RepeatModeUtil.REPEAT_TOGGLE_MODE_ONE or RepeatModeUtil.REPEAT_TOGGLE_MODE_ALL)
-                setFullscreenButtonClickListener { Playback.fs = !Playback.fs }
-                if (swipe && live) setOnTouchListener { _, ev -> det.onTouchEvent(ev) }
-                if (controller) {
-                    Playback.ctrl = false
-                    setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> Playback.ctrl = v == View.VISIBLE })
-                    post { showController() }
-                }
-            }
-        },
+        factory = { c -> PlayerView(c).apply { player = e; useController = false; keepScreenOn = true } },
         update = {
-            it.useController = controller && !AppState.inPip
+            it.useController = false
             it.player = e
             val vr = Playback.videoRatio
-            val sr = cfg.screenWidthDp.toFloat() / cfg.screenHeightDp.coerceAtLeast(1)
+            val sr = if (screenRatio > 0f) screenRatio else 1.78f
             it.resizeMode = if (!fullscreen) AspectRatioFrameLayout.RESIZE_MODE_FIT else when (Playback.resize) {
                 1 -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                 2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -1267,7 +1252,7 @@ fun BoxScope.VideoOverlays() {
             Text(np.title, color = GRAY, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 240.dp))
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlassButton("⬇ Sí", compact = true) { Playback.downloadNext(pctx) }
+                GlassButton("Sí, descargar", compact = true) { Playback.downloadNext(pctx) }
                 GlassButton("No", compact = true) { Playback.nextPrompt = null }
                 GlassButton("Siempre", compact = true) { Store.setAutoDlNext(true); Playback.downloadNext(pctx) }
             }
@@ -1282,20 +1267,11 @@ fun BoxScope.VideoOverlays() {
 
 @Composable
 fun VideoArea(onCollapse: () -> Unit) {
-    var drag by remember { mutableStateOf(0f) }
-    Column(Modifier.fillMaxWidth().background(Color.Black)) {
-        Row(
-            Modifier.fillMaxWidth().height(36.dp)
-                .pointerInput(Unit) { detectVerticalDragGestures(onDragEnd = { if (drag > 60f) onCollapse(); drag = 0f }) { _, dy -> drag += dy } }
-                .clickable(onClick = onCollapse),
-            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
-        ) { Text("⌄", color = GRAY, fontSize = 22.sp) }
-        Box(Modifier.fillMaxWidth(), Alignment.Center) {
-            Box(Modifier.widthIn(max = 680.dp).fillMaxWidth().aspectRatio(16f / 9f)) {
-                PlayerSurface(Modifier.fillMaxSize(), swipe = true)
-                VideoOverlays()
-                ZapButtons()
-            }
+    Box(Modifier.fillMaxWidth().background(Color.Black), Alignment.Center) {
+        Box(Modifier.widthIn(max = 680.dp).fillMaxWidth().aspectRatio(16f / 9f)) {
+            PlayerSurface(Modifier.fillMaxSize())
+            PlayerControls(full = false, onClose = { Playback.stop() }, onCollapse = onCollapse)
+            VideoOverlays()
         }
     }
 }
@@ -1345,27 +1321,284 @@ fun ChannelPanel(modifier: Modifier) {
 fun FullscreenView() {
     val cur = Playback.current
     val live = cur != null && cur.live
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        PlayerSurface(Modifier.fillMaxSize(), swipe = true, fullscreen = true)
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val ratio = maxWidth.value / maxHeight.value.coerceAtLeast(1f)
+        PlayerSurface(Modifier.fillMaxSize(), fullscreen = true, screenRatio = ratio)
+        PlayerControls(full = true, onClose = null)
         VideoOverlays()
-        ZapButtons()
-        if (Playback.ctrl) {
-            Text(
-                "⤢ " + RESIZE_LABELS[Playback.resize], color = Color.White, fontSize = 13.sp,
-                modifier = Modifier.align(Alignment.TopEnd).padding(top = 20.dp, end = 16.dp)
-                    .background(Color(0x99000000), RoundedCornerShape(20.dp)).clickable { Playback.cycleResize() }.padding(horizontal = 14.dp, vertical = 8.dp)
-            )
-            if (live && Playback.channels.isNotEmpty()) {
-                Text(
-                    "☰ Canales", color = Color.White, fontSize = 13.sp,
-                    modifier = Modifier.align(Alignment.TopStart).padding(top = 20.dp, start = 16.dp)
-                        .background(Color(0x99000000), RoundedCornerShape(20.dp)).clickable { Playback.chanList = true }.padding(horizontal = 14.dp, vertical = 8.dp)
-                )
-            }
-        }
-        if (Playback.ctrl) VolumePill(Modifier.align(Alignment.TopEnd).padding(top = 64.dp, end = 16.dp))
         if (live && Playback.chanList) ChannelPanel(Modifier.align(Alignment.CenterEnd))
     }
+}
+
+fun fmtTime(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    val h = s / 3600
+    val mi = (s % 3600) / 60
+    val ss = s % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, mi, ss) else "%d:%02d".format(mi, ss)
+}
+
+enum class Ic { PREV, NEXT, PLAY, PAUSE, CLOSE, FULL, FULL_EXIT, SUN, VOL, DOWNLOAD }
+
+@Composable
+fun LineIcon(ic: Ic, color: Color = Color.White, dp: Dp = 26.dp) {
+    Canvas(Modifier.size(dp)) {
+        val u = this.size.minDimension / 24f
+        val w = 2f * u
+        val st = Stroke(width = w, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        fun o(x: Float, y: Float) = Offset(x * u, y * u)
+        fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(color, o(x1, y1), o(x2, y2), w, StrokeCap.Round)
+        fun pg(vararg p: Float) {
+            val path = Path().apply {
+                moveTo(p[0] * u, p[1] * u)
+                var i = 2
+                while (i < p.size) { lineTo(p[i] * u, p[i + 1] * u); i += 2 }
+                close()
+            }
+            drawPath(path, color, style = st)
+        }
+        fun pl(vararg p: Float) {
+            val path = Path().apply {
+                moveTo(p[0] * u, p[1] * u)
+                var i = 2
+                while (i < p.size) { lineTo(p[i] * u, p[i + 1] * u); i += 2 }
+            }
+            drawPath(path, color, style = st)
+        }
+        when (ic) {
+            Ic.PLAY -> pg(8f, 5f, 19f, 12f, 8f, 19f)
+            Ic.PAUSE -> { line(8f, 5f, 8f, 19f); line(16f, 5f, 16f, 19f) }
+            Ic.PREV -> { line(6f, 5f, 6f, 19f); pg(19f, 5f, 9f, 12f, 19f, 19f) }
+            Ic.NEXT -> { line(18f, 5f, 18f, 19f); pg(5f, 5f, 15f, 12f, 5f, 19f) }
+            Ic.CLOSE -> { line(6f, 6f, 18f, 18f); line(18f, 6f, 6f, 18f) }
+            Ic.FULL -> { pl(4f, 9f, 4f, 4f, 9f, 4f); pl(15f, 4f, 20f, 4f, 20f, 9f); pl(4f, 15f, 4f, 20f, 9f, 20f); pl(20f, 15f, 20f, 20f, 15f, 20f) }
+            Ic.FULL_EXIT -> { pl(9f, 4f, 9f, 9f, 4f, 9f); pl(15f, 4f, 15f, 9f, 20f, 9f); pl(4f, 15f, 9f, 15f, 9f, 20f); pl(20f, 15f, 15f, 15f, 15f, 20f) }
+            Ic.SUN -> {
+                drawCircle(color, 4f * u, o(12f, 12f), style = st)
+                for (k in 0 until 8) {
+                    val a = Math.toRadians(k * 45.0)
+                    val c = Math.cos(a).toFloat()
+                    val s = Math.sin(a).toFloat()
+                    line(12f + 7f * c, 12f + 7f * s, 12f + 9.5f * c, 12f + 9.5f * s)
+                }
+            }
+            Ic.VOL -> {
+                pg(4f, 10f, 8f, 10f, 13f, 6f, 13f, 18f, 8f, 14f, 4f, 14f)
+                drawArc(color, -45f, 90f, false, o(9f, 8f), Size(8f * u, 8f * u), style = st)
+                drawArc(color, -45f, 90f, false, o(6f, 5f), Size(14f * u, 14f * u), style = st)
+            }
+            Ic.DOWNLOAD -> { line(12f, 4f, 12f, 15f); pl(7.5f, 10.5f, 12f, 15f, 16.5f, 10.5f); line(5f, 20f, 19f, 20f) }
+        }
+    }
+}
+
+@Composable
+fun IconTap(ic: Ic, dp: Dp = 40.dp, onClick: () -> Unit) {
+    Box(Modifier.size(dp).clip(CircleShape).clickable(onClick = onClick), Alignment.Center) { LineIcon(ic, Color.White, dp * 0.62f) }
+}
+
+@Composable
+fun CtlChip(label: String, onClick: () -> Unit) {
+    Text(
+        label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(horizontal = 3.dp).clip(RoundedCornerShape(16.dp)).background(Color(0x66000000))
+            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(16.dp)).clickable { Playback.tick++; onClick() }.padding(horizontal = 10.dp, vertical = 6.dp)
+    )
+}
+
+@Composable
+fun VBar(frac: Float, modifier: Modifier, onChange: (Float) -> Unit) {
+    Box(
+        modifier.width(34.dp)
+            .pointerInput(Unit) { detectTapGestures { o -> onChange(1f - (o.y / size.height).coerceIn(0f, 1f)) } }
+            .pointerInput(Unit) { detectVerticalDragGestures { change, _ -> onChange(1f - (change.position.y / size.height).coerceIn(0f, 1f)) } },
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Box(Modifier.width(6.dp).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(Color(0x55FFFFFF)))
+        Box(Modifier.width(6.dp).fillMaxHeight(frac.coerceIn(0f, 1f)).clip(RoundedCornerShape(3.dp)).background(Color.White))
+    }
+}
+
+@Composable
+fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: () -> Unit = {}) {
+    val ctx = LocalContext.current
+    val cur = Playback.current
+    val live = cur?.live == true
+    val e = Playback.exo
+    var showTracks by remember { mutableStateOf(false) }
+    val am = remember { ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val maxVol = remember { am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+    var vol by remember { mutableStateOf(am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol) }
+    val sysBright = remember { Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f }
+    val bright = if (Playback.bright >= 0f) Playback.bright else sysBright
+
+    LaunchedEffect(Playback.ctrl, Playback.tick, Playback.wantPlay, showTracks) {
+        if (Playback.ctrl && Playback.wantPlay && !showTracks) { delay(3500); Playback.ctrl = false }
+    }
+    LaunchedEffect(Playback.ctrl) {
+        while (Playback.ctrl) { vol = am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol; delay(500) }
+    }
+
+    // capa de gestos: toque = mostrar/ocultar controles; deslizar arriba/abajo
+    Box(
+        Modifier.matchParentSize()
+            .pointerInput(Unit) { detectTapGestures(onTap = { Playback.ctrl = !Playback.ctrl; Playback.tick++ }) }
+            .pointerInput(full, live) {
+                var acc = 0f
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        val up = acc < -90f
+                        val down = acc > 90f
+                        acc = 0f
+                        if (!full) {
+                            if (up) Playback.fs = true else if (down) onCollapse()
+                        } else if (live) {
+                            val upNext = Store.swipeUpNext()
+                            if (up) Playback.zap(ctx, if (upNext) 1 else -1) else if (down) Playback.zap(ctx, if (upNext) -1 else 1)
+                        }
+                    },
+                    onDragCancel = { acc = 0f }
+                ) { _, dy -> acc += dy }
+            }
+    )
+    if (Playback.buffering) CircularProgressIndicator(Modifier.align(Alignment.Center).size(44.dp), color = Color.White, strokeWidth = 3.dp)
+
+    AnimatedVisibility(visible = Playback.ctrl, modifier = Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
+        Box(Modifier.fillMaxSize().background(Color(0x66000000))) {
+            Text(
+                Playback.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 14.dp, end = 170.dp)
+            )
+            Row(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (full && live && Playback.channels.isNotEmpty()) CtlChip("☰ Canales") { Playback.chanList = true }
+                if (full) CtlChip("⤢ " + RESIZE_LABELS[Playback.resize]) { Playback.cycleResize() }
+                CtlChip("CC") { showTracks = true }
+                if (onClose != null) IconTap(Ic.CLOSE) { onClose() }
+            }
+            // brillo (izquierda)
+            Column(Modifier.align(Alignment.CenterStart).padding(start = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                LineIcon(Ic.SUN, Color.White, 22.dp)
+                Spacer(Modifier.height(8.dp))
+                VBar(bright, Modifier.height(if (full) 150.dp else 70.dp)) { Playback.bright = it.coerceIn(0.02f, 1f); Playback.tick++ }
+            }
+            // volumen (derecha)
+            Column(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                LineIcon(Ic.VOL, Color.White, 22.dp)
+                Spacer(Modifier.height(8.dp))
+                VBar(vol, Modifier.height(if (full) 150.dp else 70.dp)) {
+                    vol = it
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, (it * maxVol).roundToInt(), 0)
+                    Playback.tick++
+                }
+            }
+            // cápsula central
+            Row(
+                Modifier.align(Alignment.Center).clip(RoundedCornerShape(40.dp)).background(Color(0xB3000000))
+                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(40.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                IconTap(Ic.PREV) { Playback.tick++; miniSkip(ctx, -1) }
+                IconTap(if (Playback.wantPlay) Ic.PAUSE else Ic.PLAY, 52.dp) { Playback.tick++; e?.let { it.playWhenReady = !it.playWhenReady } }
+                IconTap(Ic.NEXT) { Playback.tick++; miniSkip(ctx, 1) }
+            }
+            // barra de progreso (películas y episodios)
+            if (!live && e != null) {
+                var pos by remember { mutableStateOf(0L) }
+                var dur by remember { mutableStateOf(0L) }
+                var seeking by remember { mutableStateOf(false) }
+                LaunchedEffect(Playback.ctrl) {
+                    while (Playback.ctrl) {
+                        if (!seeking) { pos = e.currentPosition; dur = e.duration.coerceAtLeast(0L) }
+                        delay(500)
+                    }
+                }
+                Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 12.dp, end = 52.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(fmtTime(pos), color = Color.White, fontSize = 11.sp)
+                    Slider(
+                        value = if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f,
+                        onValueChange = { seeking = true; pos = (it * dur).toLong(); Playback.tick++ },
+                        onValueChangeFinished = { e.seekTo(pos); seeking = false },
+                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color(0x55FFFFFF)),
+                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                    )
+                    Text(fmtTime(dur), color = Color.White, fontSize = 11.sp)
+                }
+            }
+            Box(Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 2.dp)) {
+                IconTap(if (full) Ic.FULL_EXIT else Ic.FULL) { Playback.tick++; Playback.fs = !Playback.fs }
+            }
+        }
+    }
+    if (showTracks) TracksDialog { showTracks = false }
+}
+
+@Composable
+fun TrackRow(label: String, on: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (on) "●" else "○", color = if (on) ORANGE else GRAY)
+        Spacer(Modifier.width(10.dp))
+        Text(label, color = if (enabled) Color.White else Color(0xFF666666), maxLines = 2)
+    }
+}
+
+fun trackName(f: androidx.media3.common.Format, i: Int): String {
+    val lang = f.language?.let { runCatching { Locale(it).displayLanguage }.getOrNull() }
+    return listOfNotNull(f.label, lang?.takeIf { it.isNotBlank() }, f.sampleMimeType?.substringAfter('/')?.uppercase())
+        .distinct().joinToString(" · ").ifBlank { "Pista ${i + 1}" }
+}
+
+@Composable
+fun TracksDialog(onClose: () -> Unit) {
+    val e = Playback.exo ?: return
+    val tracks = e.currentTracks
+    val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+    val text = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+    val textOn = text.any { it.isSelected }
+    AlertDialog(
+        onDismissRequest = onClose,
+        confirmButton = { TextButton(onClick = onClose) { Text("Cerrar") } },
+        title = { Text("Audio y subtítulos") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                item { Text("AUDIO", color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                if (audio.isEmpty()) item { Text("Sin pistas de audio", color = GRAY) }
+                audio.forEach { g ->
+                    for (i in 0 until g.length) {
+                        item {
+                            TrackRow(trackName(g.getTrackFormat(i), i), g.isTrackSelected(i), g.isTrackSupported(i)) {
+                                e.trackSelectionParameters = e.trackSelectionParameters.buildUpon()
+                                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i)).build()
+                                onClose()
+                            }
+                        }
+                    }
+                }
+                item { Column { Spacer(Modifier.height(12.dp)); Text("SUBTÍTULOS", color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold) } }
+                item {
+                    TrackRow("Desactivados", !textOn) {
+                        e.trackSelectionParameters = e.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+                        onClose()
+                    }
+                }
+                text.forEach { g ->
+                    for (i in 0 until g.length) {
+                        item {
+                            TrackRow(trackName(g.getTrackFormat(i), i), g.isTrackSelected(i)) {
+                                e.trackSelectionParameters = e.trackSelectionParameters.buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i)).build()
+                                onClose()
+                            }
+                        }
+                    }
+                }
+                item { Column { Spacer(Modifier.height(12.dp)); Text("VELOCIDAD", color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold) } }
+                items(listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)) { sp ->
+                    TrackRow("${sp}x", e.playbackParameters.speed == sp) { e.setPlaybackSpeed(sp); onClose() }
+                }
+            }
+        }
+    )
 }
 
 fun miniSkip(ctx: android.content.Context, d: Int) {
@@ -1455,16 +1688,26 @@ fun GenericExpanded() {
 
 @Composable
 fun GlassButton(text: String, modifier: Modifier = Modifier, compact: Boolean = false, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(if (compact) 18.dp else 24.dp)
+    val shape = RoundedCornerShape(if (compact) 20.dp else 26.dp)
     Box(
-        modifier.clip(shape)
-            .background(Brush.horizontalGradient(listOf(Color(0x66FF6A00), Color(0x440063E5))))
-            .border(1.dp, Color(0x77FFFFFF), shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = if (compact) 12.dp else 18.dp, vertical = if (compact) 6.dp else 11.dp),
+        modifier.clip(shape).background(Color(0x1FFFFFFF)).border(1.dp, Color(0x40FFFFFF), shape).clickable(onClick = onClick)
+            .padding(horizontal = if (compact) 12.dp else 18.dp, vertical = if (compact) 7.dp else 11.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(text, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = if (compact) 13.sp else 14.sp)
+    }
+}
+
+@Composable
+fun DownloadButton(label: String?, modifier: Modifier = Modifier, compact: Boolean = false, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(if (compact) 20.dp else 26.dp)
+    Row(
+        modifier.clip(shape).background(Color(0x1FFFFFFF)).border(1.dp, Color(0x40FFFFFF), shape).clickable(onClick = onClick)
+            .padding(horizontal = if (label == null) 10.dp else 16.dp, vertical = if (compact) 8.dp else 11.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        LineIcon(Ic.DOWNLOAD, Color.White, if (compact) 20.dp else 22.dp)
+        if (label != null) Text(label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
     }
 }
 

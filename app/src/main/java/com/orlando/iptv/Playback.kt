@@ -57,6 +57,10 @@ object Playback {
     var banner by mutableStateOf("")
     var resize by mutableStateOf(0)
     var ctrl by mutableStateOf(true)
+    var tick by mutableStateOf(0)
+    var bright by mutableStateOf(-1f)
+    var buffering by mutableStateOf(false)
+    var wantPlay by mutableStateOf(true)
     var nextPrompt by mutableStateOf<NextDl?>(null)
     var curIndex = 0
     var appCtx: Context? = null
@@ -83,6 +87,8 @@ object Playback {
         p.trackSelectionParameters = tp.build()
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
+            override fun onPlaybackStateChanged(state: Int) { buffering = state == Player.STATE_BUFFERING }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { wantPlay = playWhenReady }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 mediaItem?.mediaMetadata?.title?.toString()?.let { title = it }
                 exo?.let { curIndex = it.currentMediaItemIndex }
@@ -212,6 +218,6 @@ object Playback {
         exo?.release(); exo = null
         appCtx?.let { it.stopService(Intent(it, PlaybackService::class.java)) }
         svcOn = false
-        current = null; expanded = false; fs = false; chanList = false; playing = false; note = ""; banner = ""; nextPrompt = null
+        current = null; expanded = false; fs = false; chanList = false; playing = false; note = ""; banner = ""; nextPrompt = null; bright = -1f; buffering = false
     }
 }
