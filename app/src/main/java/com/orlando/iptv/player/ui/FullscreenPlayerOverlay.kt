@@ -62,11 +62,11 @@ fun FullscreenPlayerOverlay(
 ) {
     val white = Color.White
     val dim = Color(0xFFBDBDBD)
-    val pill = Color(0xFF222326)
+    val pill = Color(0xFF1D2025)
 
-    Surface(modifier = modifier.fillMaxSize(), color = Color.Black) {
+    Surface(modifier = modifier.fillMaxSize(), color = Color(0xFF08090B)) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 14.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             // Top row: channel title + actions
@@ -162,7 +162,7 @@ private fun PlayerIcon(glyph: String, label: String, onClick: () -> Unit, size: 
 
 @Composable
 private fun StatusPill(text: String) {
-    Box(Modifier.background(Color(0xFF202124), RoundedCornerShape(24.dp)).padding(horizontal = 14.dp, vertical = 8.dp)) {
+    Box(Modifier.background(Color(0xFF1D2025), RoundedCornerShape(24.dp)).padding(horizontal = 14.dp, vertical = 8.dp)) {
         Text(text, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
@@ -172,7 +172,7 @@ private fun StatusPill(text: String) {
 private fun AudioAutoPill(modifier: Modifier, onClick: () -> Unit) {
     Box(modifier, contentAlignment = Alignment.Center) {
         Column(
-            modifier = Modifier.background(Color.White, RoundedCornerShape(28.dp)).padding(horizontal = 18.dp, vertical = 20.dp).clickable(onClick = onClick),
+            modifier = Modifier.background(Color.White, RoundedCornerShape(28.dp)).padding(horizontal = 18.dp, vertical = 20.dp).clickable(enabled = true, onClickLabel = "Audio automático", role = androidx.compose.ui.semantics.Role.Button, onClick = onClick),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("♫", color = Color.Black, fontSize = 28.sp)
