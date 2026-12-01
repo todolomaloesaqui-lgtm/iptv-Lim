@@ -2,10 +2,9 @@
 
 package com.orlando.iptv.player.ui
 
-
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -16,11 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/**
- * UI draft for a fullscreen IPTV player overlay.
- * This is intentionally UI-only: connect callbacks to the existing player state/actions
- * in FullscreenView/PlayerControls before integrating it into the app.
- */
+/** Cinematic-style fullscreen controls UI draft. Wire callbacks to the existing playback engine. */
 @Composable
 fun FullscreenPlayerOverlay(
     channelName: String,
@@ -29,10 +24,10 @@ fun FullscreenPlayerOverlay(
     isMuted: Boolean,
     isFavorite: Boolean,
     isLocked: Boolean,
-    progress: Float, // 0f..1f; use 0 for live streams without seek support
+    progress: Float,
     currentTime: String,
     duration: String,
-    volume: Float, // 0f..1f
+    volume: Float,
     resolutionLabel: String = "HD",
     fpsLabel: String = "— FPS",
     timeshiftLabel: String = "Timeshift no disponible",
@@ -60,91 +55,89 @@ fun FullscreenPlayerOverlay(
     onProgressChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val white = Color.White
-    val dim = Color(0xFFBDBDBD)
-    val pill = Color(0xFF1D2025)
+    val white = Color(0xFFF7F7F8)
+    val muted = Color(0xFFB9BBC1)
+    val accent = Color(0xFFE85A6B)
+    val glass = Color(0x990D0E11)
 
-    Surface(modifier = modifier.fillMaxSize(), color = Color(0xFF08090B)) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+    Box(modifier = modifier.fillMaxSize().background(Color.Transparent)) {
+        // Top information and action strip
+        Row(
+            modifier = Modifier.align(Alignment.TopStart).fillMaxWidth()
+                .background(glass, RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Top row: channel title + actions
+            PlayerIcon("‹", "Volver", onBack, 42.dp, accent = accent, prominent = false)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(channelName, color = white, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text(channelDescription, color = muted, fontSize = 13.sp, maxLines = 1)
+            }
+            PlayerIcon("ⓘ", "Información", onInfo)
+            PlayerIcon("⇩", "Descargar", onDownload)
+            PlayerIcon(if (isFavorite) "♥" else "♡", "Favorito", onFavorite, accent = accent)
+            PlayerIcon("⛶", "Pantalla completa", onFullscreen)
+            PlayerIcon("CC", "Subtítulos", onSubtitles)
+            PlayerIcon("▣", "Relación de aspecto", onAspectRatio)
+            PlayerIcon("⚙", "Configuración", onSettings)
+        }
+
+        // Main controls centered across the video
+        Row(
+            modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PlayerIcon("|◀", "Canal anterior", onPreviousChannel, 52.dp, accent, false)
+            Spacer(Modifier.width(12.dp))
+            PlayerIcon("◀◀", "Retroceder 5 segundos", onSeekBack5, 48.dp, accent, false)
+            Spacer(Modifier.width(14.dp))
+            PlayerIcon(if (isPlaying) "Ⅱ" else "▶", if (isPlaying) "Pausar" else "Reproducir", onPlayPause, 72.dp, accent, true)
+            Spacer(Modifier.width(14.dp))
+            PlayerIcon("▶▶", "Avanzar 15 segundos", onSeekForward15, 48.dp, accent, false)
+            Spacer(Modifier.width(12.dp))
+            PlayerIcon("▶|", "Canal siguiente", onNextChannel, 52.dp, accent, false)
+        }
+
+        // Bottom progress and utility controls
+        Column(
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .background(glass, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                PlayerIcon("‹", "Volver", onBack, 42.dp)
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(channelName, color = white, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    Text(channelDescription, color = dim, fontSize = 14.sp, maxLines = 1)
-                }
-                PlayerIcon("ⓘ", "Información", onInfo)
-                PlayerIcon("↓", "Descargar", onDownload)
-                PlayerIcon(if (isFavorite) "♥" else "♡", "Favorito", onFavorite)
-                PlayerIcon("□", "Pantalla completa", onFullscreen)
-                PlayerIcon("CC", "Subtítulos", onSubtitles)
-                PlayerIcon("▭", "Relación de aspecto", onAspectRatio)
-                PlayerIcon("⚙", "Configuración", onSettings)
+                Text(currentTime, color = white, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                Text(" / $duration", color = muted, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                Spacer(Modifier.weight(1f))
+                PlayerIcon("♫", "Audio", onAspectRatio, 36.dp, accent, false)
+                PlayerIcon("☷", "Opciones de reproducción", onSettings, 36.dp, accent, false)
+                PlayerIcon("⇄", "Multiview", onMultiview, 36.dp, accent, false)
+                PlayerIcon("CC", "Subtítulos", onSubtitles, 36.dp, accent, false)
+                PlayerIcon("⛶", "Pantalla completa", onFullscreen, 36.dp, accent, false)
             }
-
-            // Center playback controls + audio/volume indicators
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                AudioAutoPill(Modifier.weight(1f), onSubtitles)
-                Row(Modifier.weight(3f), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    PlayerIcon("|◀", "Canal anterior", onPreviousChannel, 58.dp)
-                    PlayerIcon("↶5", "Retroceder 5 segundos", onSeekBack5, 58.dp)
-                    PlayerIcon(if (isPlaying) "Ⅱ" else "▶", if (isPlaying) "Pausar" else "Reproducir", onPlayPause, 72.dp)
-                    PlayerIcon("↷15", "Avanzar 15 segundos", onSeekForward15, 58.dp)
-                    PlayerIcon("▶|", "Canal siguiente", onNextChannel, 58.dp)
-                }
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    VolumePill(volume, onVolumeChange)
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        PlayerIcon(if (isLocked) "▣" else "□", "Bloquear controles", onLock, 36.dp)
-                        PlayerIcon(if (isMuted) "×" else "♫", "Silenciar", onMute, 36.dp)
-                        PlayerIcon("▦", "Multiview", onMultiview, 36.dp)
-                    }
-                }
+            if (showProgress) {
+                Slider(
+                    value = progress.coerceIn(0f, 1f), onValueChange = onProgressChange,
+                    enabled = seekEnabled, modifier = Modifier.fillMaxWidth().height(30.dp),
+                    colors = SliderDefaults.colors(thumbColor = white, activeTrackColor = accent, inactiveTrackColor = Color(0xFF55565A)
+                ))
             }
-
-            // Timeline and bottom status/actions
-            Column {
-                if (showProgress) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(currentTime, color = white, fontWeight = FontWeight.SemiBold)
-                        Text("  /  $duration", color = dim, fontWeight = FontWeight.SemiBold)
-                    }
-                    Slider(
-                        value = progress.coerceIn(0f, 1f),
-                        onValueChange = onProgressChange,
-                        enabled = seekEnabled,
-                        modifier = Modifier.fillMaxWidth().height(32.dp),
-                        colors = SliderDefaults.colors(
-                            thumbColor = white,
-                            activeTrackColor = Color(0xFFE8586B),
-                            inactiveTrackColor = Color(0xFF555555)
-                        )
-                    )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                StatusPill(resolutionLabel)
+                Spacer(Modifier.width(6.dp)); StatusPill(fpsLabel)
+                Spacer(Modifier.width(6.dp)); StatusPill(timeshiftLabel)
+                Spacer(Modifier.weight(1f))
+                PlayerIcon(if (isLocked) "▣" else "□", "Bloquear controles", onLock, 34.dp, accent, false)
+                PlayerIcon(if (isMuted) "×" else "♫", "Silenciar", onMute, 34.dp, accent, false)
+                VolumeControl(volume, onVolumeChange)
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(onClick = onMoreChannels, shape = RoundedCornerShape(28.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = white)) {
+                    Text("▤"); Spacer(Modifier.width(5.dp)); Text("Más canales")
                 }
-                Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    StatusPill(resolutionLabel)
-                    Spacer(Modifier.width(8.dp))
-                    StatusPill(fpsLabel)
-                    Spacer(Modifier.width(8.dp))
-                    StatusPill(timeshiftLabel)
-                    Spacer(Modifier.weight(1f))
-                    OutlinedButton(onClick = onMoreChannels, shape = RoundedCornerShape(30.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = white)) {
-                        Text("▤", fontSize = 18.sp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Más canales")
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedButton(onClick = onGoLive, shape = RoundedCornerShape(30.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFE8586B))) {
-                        Text("●", fontSize = 18.sp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Ir al directo")
-                    }
+                Spacer(Modifier.width(6.dp))
+                OutlinedButton(onClick = onGoLive, shape = RoundedCornerShape(28.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = accent)) {
+                    Text("●"); Spacer(Modifier.width(5.dp)); Text("Ir al directo")
                 }
             }
         }
@@ -153,44 +146,38 @@ fun FullscreenPlayerOverlay(
 
 
 @Composable
-private fun PlayerIcon(glyph: String, label: String, onClick: () -> Unit, size: androidx.compose.ui.unit.Dp = 44.dp) {
+private fun PlayerIcon(
+    glyph: String, label: String, onClick: () -> Unit,
+    size: androidx.compose.ui.unit.Dp = 42.dp,
+    accent: Color = Color(0xFFE85A6B), prominent: Boolean = false
+) {
     IconButton(onClick = onClick, modifier = Modifier.size(size)) {
-        Text(glyph, color = Color.White, fontSize = (size.value * 0.46f).sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Box(
+            Modifier.fillMaxSize().background(
+                if (prominent) accent.copy(alpha = 0.85f) else Color(0x660A0B0D),
+                CircleShape
+            ), contentAlignment = Alignment.Center
+        ) {
+            Text(glyph, color = Color.White, fontSize = (size.value * 0.38f).sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
     }
 }
 
 
 @Composable
 private fun StatusPill(text: String) {
-    Box(Modifier.background(Color(0xFF1D2025), RoundedCornerShape(24.dp)).padding(horizontal = 14.dp, vertical = 8.dp)) {
-        Text(text, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    Box(Modifier.background(Color(0xAA25262A), RoundedCornerShape(24.dp)).padding(horizontal = 10.dp, vertical = 6.dp)) {
+        Text(text, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
 
 @Composable
-private fun AudioAutoPill(modifier: Modifier, onClick: () -> Unit) {
-    Box(modifier, contentAlignment = Alignment.Center) {
-        Column(
-            modifier = Modifier.background(Color.White, RoundedCornerShape(28.dp)).padding(horizontal = 18.dp, vertical = 20.dp).clickable(enabled = true, onClickLabel = "Audio automático", role = androidx.compose.ui.semantics.Role.Button, onClick = onClick),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text("♫", color = Color.Black, fontSize = 28.sp)
-            Spacer(Modifier.height(12.dp))
-            Text("AUTO", color = Color.Black, fontWeight = FontWeight.Bold)
-        }
-    }
-}
-
-
-@Composable
-private fun VolumePill(volume: Float, onVolumeChange: (Float) -> Unit) {
-    Column(
-        modifier = Modifier.width(92.dp).background(Color.White, RoundedCornerShape(26.dp)).padding(horizontal = 8.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text("◖♪", color = Color.Black, fontSize = 24.sp)
-        Slider(value = volume.coerceIn(0f, 1f), onValueChange = onVolumeChange, colors = SliderDefaults.colors(thumbColor = Color.Black, activeTrackColor = Color.Black, inactiveTrackColor = Color.LightGray))
-        Text("${(volume.coerceIn(0f, 1f) * 100).toInt()}%", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+private fun VolumeControl(volume: Float, onVolumeChange: (Float) -> Unit) {
+    Column(Modifier.width(76.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("◖♪", color = Color.White, fontSize = 18.sp)
+        Slider(value = volume.coerceIn(0f, 1f), onValueChange = onVolumeChange,
+            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color(0xFFE85A6B), inactiveTrackColor = Color(0xFF5A5B60)))
+        Text("${(volume.coerceIn(0f, 1f) * 100).toInt()}%", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 10.sp)
     }
 }
