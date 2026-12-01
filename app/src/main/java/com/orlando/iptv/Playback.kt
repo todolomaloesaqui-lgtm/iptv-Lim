@@ -36,11 +36,12 @@ object Nav {
     var guide by mutableStateOf(false)
     var navExpanded by mutableStateOf(true)
     var miniPos: androidx.compose.ui.geometry.Offset? = null
+    var miniW: Float? = null
     val shelfCats = mutableStateMapOf<String, String>()
     private val states = HashMap<String, LazyListState>()
     fun listState(k: String): LazyListState = states.getOrPut(k) { LazyListState() }
     fun reset() {
-        sec = Section.LIVE; searching = false; searchQ = ""; liveCat = null; liveQuery = ""; liveSearch = false; liveAz = false; guide = false; navExpanded = true; shelfCats.clear(); miniPos = null
+        sec = Section.LIVE; searching = false; searchQ = ""; liveCat = null; liveQuery = ""; liveSearch = false; liveAz = false; guide = false; navExpanded = true; shelfCats.clear(); miniPos = null; miniW = null
         states.clear()
     }
 }
@@ -54,6 +55,7 @@ object Playback {
     var playing by mutableStateOf(false)
     var title by mutableStateOf("")
     var note by mutableStateOf("")
+    var plot by mutableStateOf("")
     var banner by mutableStateOf("")
     var resize by mutableStateOf(0)
     var ctrl by mutableStateOf(true)
@@ -218,6 +220,6 @@ object Playback {
         exo?.release(); exo = null
         appCtx?.let { it.stopService(Intent(it, PlaybackService::class.java)) }
         svcOn = false
-        current = null; expanded = false; fs = false; chanList = false; playing = false; note = ""; banner = ""; nextPrompt = null; bright = -1f; buffering = false
+        current = null; plot = ""; expanded = false; fs = false; chanList = false; playing = false; note = ""; banner = ""; nextPrompt = null; bright = -1f; buffering = false
     }
 }

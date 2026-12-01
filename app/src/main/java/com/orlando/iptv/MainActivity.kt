@@ -14,6 +14,14 @@ import android.view.MotionEvent
 import android.media.AudioManager
 import android.provider.Settings
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.SkipPrevious as RiPrev
+import androidx.compose.material.icons.rounded.SkipNext as RiNext
+import androidx.compose.material.icons.rounded.Pause as RiPause
+import androidx.compose.material.icons.rounded.PlayArrow as RiPlay
+import androidx.compose.material.icons.rounded.Close as RiClose
+import androidx.compose.material.icons.rounded.Search as RiSearch
 import androidx.media3.common.C
 import androidx.media3.common.TrackSelectionOverride
 import android.view.View
@@ -416,7 +424,13 @@ fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: (
             }
         ) {
             content()
-            if (!liveOpen) FloatingNav(sections, Nav.sec) { Nav.sec = it; Nav.searching = false }
+            if (!liveOpen) FloatingNav(
+                sections, Nav.sec,
+                onSearch = {
+                    if (Nav.sec == Section.LIVE) { Nav.liveSearch = !Nav.liveSearch; if (!Nav.liveSearch) Nav.liveQuery = "" }
+                    else Nav.searching = true
+                }
+            ) { Nav.sec = it; Nav.searching = false }
         }
     }
 }
@@ -466,13 +480,20 @@ fun NavIcon(sec: Section, color: Color, dp: Dp = 24.dp) {
 }
 
 @Composable
-fun FloatingNav(sections: List<Section>, sel: Section, onSel: (Section) -> Unit) {
+fun FloatingNav(sections: List<Section>, sel: Section, onSearch: (() -> Unit)?, onSel: (Section) -> Unit) {
     val expanded = Nav.navExpanded
     val screenW = LocalConfiguration.current.screenWidthDp
     val fullW = sections.size * 52 + 16
     val target = if (expanded) ((screenW - fullW) / 2).coerceAtLeast(8) else 16
     val start by animateDpAsState(target.dp, label = "navStart")
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomStart) {
+        val showSearch = onSearch != null && !Nav.searching &&
+            (sel == Section.HOME || sel == Section.LIVE || sel == Section.MOVIES || sel == Section.SERIES)
+        if (showSearch) {
+            Box(Modifier.navigationBarsPadding().padding(start = 16.dp, bottom = 82.dp)) {
+                CircBtn(Icons.Rounded.RiSearch, "Buscar", 48.dp, ring = Color(0xFF351215), bg = Color(0xEE0A0A0A)) { onSearch?.invoke() }
+            }
+        }
         Row(
             Modifier.padding(start = start, bottom = 12.dp).navigationBarsPadding()
                 .clip(RoundedCornerShape(36.dp)).background(Color(0xEE0A0A0A)).border(1.dp, Color(0xFF351215), RoundedCornerShape(36.dp)).padding(6.dp),
@@ -681,7 +702,7 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                RoundBtn("🔍") { Nav.liveSearch = !Nav.liveSearch; if (!Nav.liveSearch) Nav.liveQuery = "" }
+                if (LocalWide.current) RoundBtn("🔍") { Nav.liveSearch = !Nav.liveSearch; if (!Nav.liveSearch) Nav.liveQuery = "" }
                 Spacer(Modifier.width(8.dp))
                 RoundBtn("⇅") { Nav.liveAz = !Nav.liveAz }
                 if (Store.mv.isNotEmpty()) { Spacer(Modifier.width(8.dp)); RoundBtn("▦") { onMulti() } }
@@ -860,7 +881,7 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(APP_NAME.uppercase(), fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp, color = BLUE)
-            RoundBtn("🔍", onSearch)
+            if (LocalWide.current) RoundBtn("🔍", onSearch)
         }
         if (list != null && list.isNotEmpty()) ChipBar(listOf("Todas") + list.map { it.name }, selIdx) { Nav.shelfCats[kind.name] = order[it] }
         LazyColumn(Modifier.fillMaxWidth().weight(1f), state = Nav.listState("${kind.name}|${chosen?.id ?: ""}")) {
@@ -1093,9 +1114,9 @@ fun DetailScreen(src: Source, media: Item, onBack: () -> Unit) {
         Dl.download(ctx, url, title)
         Toast.makeText(ctx, "Descargando: $title", Toast.LENGTH_SHORT).show()
     }
-    fun playFrom(i: Int) = Playback.start(
+    fun playFrom(i: Int) { Playback.plot = d?.plot.orEmpty(); Playback.start(
         ctx, Play(eps.map { src.episodeUrl(it) }, eps.map { "T${it.season}·E${it.num} ${it.title}" }, i, media)
-    )
+    ) }
     Column(Modifier.fillMaxSize()) {
         if (playingHere) VideoArea(onCollapse = onBack)
         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
@@ -1109,7 +1130,7 @@ fun DetailScreen(src: Source, media: Item, onBack: () -> Unit) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (media.kind == Kind.MOVIE) {
                             Button(
-                                onClick = { Playback.start(ctx, Play(listOf(src.url(media)), listOf(media.name), 0, media)) },
+                                onClick = { Playback.plot = d?.plot.orEmpty(); Playback.start(ctx, Play(listOf(src.url(media)), listOf(media.name), 0, media)) },
                                 modifier = Modifier.height(46.dp)
                             ) { Text("▶  Reproducir", fontWeight = FontWeight.Bold) }
                             DownloadButton("Descargar") { download(src.url(media), media.name) }
@@ -1385,7 +1406,7 @@ fun FullscreenView() {
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val ratio = maxWidth.value / maxHeight.value.coerceAtLeast(1f)
         PlayerSurface(Modifier.fillMaxSize(), fullscreen = true, screenRatio = ratio)
-        PlayerControls(full = true, onClose = null)
+        LumioFullscreenControls()
         VideoOverlays()
         if (live && Playback.chanList) ChannelPanel(Modifier.align(Alignment.CenterEnd))
     }
@@ -1686,8 +1707,11 @@ fun MiniPlayer(onExpand: () -> Unit) {
     val d = LocalDensity.current.density
     val sw = cfg.screenWidthDp * d
     val sh = cfg.screenHeightDp * d
-    val mw = 240f * d
-    val mh = 135f * d
+    val minW = 160f
+    val maxW = minOf(380f, cfg.screenWidthDp - 16f).coerceAtLeast(minW)
+    var wDp by remember { mutableStateOf((Nav.miniW ?: 240f).coerceIn(minW, maxW)) }
+    val mw = wDp * d
+    val mh = mw * 9f / 16f
     var pos by remember { mutableStateOf(Nav.miniPos ?: Offset(sw - mw - 16f * d, sh - mh - 96f * d)) }
     val vis = remember { MutableTransitionState(false).apply { targetState = true } }
     var show by remember { mutableStateOf(true) }
@@ -1698,34 +1722,46 @@ fun MiniPlayer(onExpand: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(
             visibleState = vis,
-            modifier = Modifier.offset { IntOffset(px.roundToInt(), py.roundToInt()) }.pointerInput(sw, sh) {
-                detectDragGestures(onDragEnd = { Nav.miniPos = pos }) { change, drag ->
-                    change.consume()
+            modifier = Modifier.offset { IntOffset(px.roundToInt(), py.roundToInt()) }.pointerInput(sw, sh, maxW) {
+                // un dedo = mover, dos dedos = agrandar o achicar
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val nw = (wDp * zoom).coerceIn(minW, maxW)
+                    val nmw = nw * d
+                    val nmh = nmw * 9f / 16f
+                    wDp = nw
                     pos = Offset(
-                        (pos.x + drag.x).coerceIn(0f, (sw - mw).coerceAtLeast(0f)),
-                        (pos.y + drag.y).coerceIn(0f, (sh - mh).coerceAtLeast(0f))
+                        (pos.x + pan.x).coerceIn(0f, (sw - nmw).coerceAtLeast(0f)),
+                        (pos.y + pan.y).coerceIn(0f, (sh - nmh).coerceAtLeast(0f))
                     )
+                    Nav.miniW = nw
+                    Nav.miniPos = pos
+                    if (zoom != 1f) tick++
                 }
             },
             enter = fadeIn() + scaleIn(initialScale = 0.3f, transformOrigin = TransformOrigin(0.5f, 0f)) + slideInVertically { -it / 3 }
         ) {
             Box(
-                Modifier.width(240.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(Color.Black)
+                Modifier.width(wDp.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(Color.Black)
                     .border(1.dp, Color(0xFF351215), RoundedCornerShape(14.dp))
             ) {
                 PlayerSurface(Modifier.fillMaxSize(), controller = false)
                 Box(Modifier.fillMaxSize().clickable { if (!show) show = true else onExpand() })
                 AnimatedVisibility(visible = show, modifier = Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
-                    Box(Modifier.fillMaxSize().background(Color(0x55000000))) {
-                        Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            MiniBtn("⏮") { tick++; miniSkip(ctx, -1) }
-                            MiniBtn(if (Playback.playing) "⏸" else "▶", big = true) { tick++; e.playWhenReady = !e.playWhenReady }
-                            MiniBtn("⏭") { tick++; miniSkip(ctx, 1) }
+                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x88000000), Color(0x33000000), Color(0xCC000000))))) {
+                        Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            CircBtn(Icons.Rounded.RiPrev, "Anterior", 30.dp, ring = LRed) { tick++; miniSkip(ctx, -1) }
+                            CircBtn(
+                                if (Playback.playing) Icons.Rounded.RiPause else Icons.Rounded.RiPlay, "Reproducir o pausar", 42.dp,
+                                ring = Color.Transparent, bg = LPlayBg
+                            ) { tick++; e.playWhenReady = !e.playWhenReady }
+                            CircBtn(Icons.Rounded.RiNext, "Siguiente", 30.dp, ring = LRed) { tick++; miniSkip(ctx, 1) }
                         }
-                        Text("✕", color = Color.White, modifier = Modifier.align(Alignment.TopEnd).clickable { Playback.stop() }.padding(10.dp))
+                        Box(Modifier.align(Alignment.TopEnd).padding(6.dp)) {
+                            CircBtn(Icons.Rounded.RiClose, "Cerrar", 26.dp) { Playback.stop() }
+                        }
                         Text(
                             Playback.title, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0x77000000)).padding(horizontal = 8.dp, vertical = 3.dp)
+                            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
                 }
