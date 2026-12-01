@@ -796,7 +796,7 @@ fun ChannelCard(src: Source, c: Item, num: Int, onClick: () -> Unit) {
                 }
             }
             Column(horizontalAlignment = Alignment.End) {
-                Text(if (fav) "♥" else "♡", color = if (fav) ORANGE else GRAY, fontSize = 22.sp, modifier = Modifier.clickable { Store.toggleFav(c) }.padding(4.dp))
+                FavHeart(fav, 28.dp) { Store.toggleFav(c) }
                 if (progs.size > 1) Text(if (open) "⌃" else "⌄", color = GRAY, fontSize = 20.sp, modifier = Modifier.clickable { open = !open }.padding(4.dp))
             }
         }
@@ -824,7 +824,7 @@ fun ChannelCompact(c: Item, selected: Boolean, onClick: () -> Unit) {
             }
             if (nowTitle != null) Text(nowTitle, color = GRAY, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(if (fav) "♥" else "♡", color = if (fav) ORANGE else GRAY, fontSize = 24.sp, modifier = Modifier.clickable { Store.toggleFav(c) }.padding(8.dp))
+        FavHeart(fav, 32.dp, Modifier.padding(6.dp)) { Store.toggleFav(c) }
     }
 }
 
@@ -1144,7 +1144,7 @@ fun DetailScreen(src: Source, media: Item, onBack: () -> Unit) {
                         } else if (eps.isNotEmpty()) {
                             Button(onClick = { playFrom(0) }, modifier = Modifier.height(46.dp)) { Text("▶  Ver ahora", fontWeight = FontWeight.Bold) }
                         }
-                        OutlinedButton(onClick = { Store.toggleFav(media) }, modifier = Modifier.height(46.dp)) { Text(if (fav) "♥" else "♡") }
+                        FavHeart(fav, 34.dp, Modifier.padding(horizontal = 4.dp)) { Store.toggleFav(media) }
                     }
                     Spacer(Modifier.height(14.dp))
                     Text(d?.plot?.ifBlank { "Sin descripción." } ?: "Cargando...", color = GRAY, fontSize = 15.sp, lineHeight = 22.sp)
@@ -1652,7 +1652,7 @@ fun trackName(f: androidx.media3.common.Format, i: Int): String {
 }
 
 @Composable
-fun TracksDialog(onClose: () -> Unit) {
+fun TracksDialog(mode: String = "all", onClose: () -> Unit) {
     val e = Playback.exo ?: return
     val tracks = e.currentTracks
     val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
@@ -1661,12 +1661,12 @@ fun TracksDialog(onClose: () -> Unit) {
     AlertDialog(
         onDismissRequest = onClose,
         confirmButton = { TextButton(onClick = onClose) { Text("Cerrar") } },
-        title = { Text("Audio y subtítulos") },
+        title = { Text(when (mode) { "audio" -> "Audio"; "subs" -> "Subtítulos"; "settings" -> "Ajustes"; else -> "Audio y subtítulos" }) },
         text = {
             LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                item { Text("AUDIO", color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                if (audio.isEmpty()) item { Text("Sin pistas de audio", color = GRAY) }
-                audio.forEach { g ->
+                if (mode == "all" || mode == "audio") item { Text("AUDIO", color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                if ((mode == "all" || mode == "audio") && audio.isEmpty()) item { Text("Sin pistas de audio", color = GRAY) }
+                if (mode == "all" || mode == "audio") audio.forEach { g ->
                     for (i in 0 until g.length) {
                         item {
                             TrackRow(trackName(g.getTrackFormat(i), i), g.isTrackSelected(i), g.isTrackSupported(i)) {
@@ -1677,14 +1677,14 @@ fun TracksDialog(onClose: () -> Unit) {
                         }
                     }
                 }
-                item { Column { Spacer(Modifier.height(12.dp)); Text("SUBTÍTULOS", color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold) } }
-                item {
+                if (mode == "all" || mode == "subs") item { Column { Spacer(Modifier.height(12.dp)); Text("SUBTÍTULOS", color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold) } }
+                if (mode == "all" || mode == "subs") item {
                     TrackRow("Desactivados", !textOn) {
                         e.trackSelectionParameters = e.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
                         onClose()
                     }
                 }
-                text.forEach { g ->
+                if (mode == "all" || mode == "subs") text.forEach { g ->
                     for (i in 0 until g.length) {
                         item {
                             TrackRow(trackName(g.getTrackFormat(i), i), g.isTrackSelected(i)) {
@@ -1696,8 +1696,12 @@ fun TracksDialog(onClose: () -> Unit) {
                         }
                     }
                 }
-                item { Column { Spacer(Modifier.height(12.dp)); Text("VELOCIDAD", color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold) } }
-                items(listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)) { sp ->
+                if (mode == "all" || mode == "settings") item { Column { Spacer(Modifier.height(12.dp)); Text("VELOCIDAD", color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold) } }
+                if (mode == "settings") {
+                    item { Text("ASPECTO", color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    itemsIndexed(RESIZE_LABELS) { i, n -> TrackRow(n, Playback.resize == i) { Playback.resize = i; Store.setResizeMode(i); onClose() } }
+                }
+                if (mode == "all" || mode == "settings") items(listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)) { sp ->
                     TrackRow("${sp}x", e.playbackParameters.speed == sp) { e.setPlaybackSpeed(sp); onClose() }
                 }
             }
