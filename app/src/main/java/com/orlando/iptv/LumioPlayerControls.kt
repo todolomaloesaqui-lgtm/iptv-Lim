@@ -138,7 +138,9 @@ fun BoxScope.LumioFullscreenControls() {
                         val up = acc < -90f
                         val down = acc > 90f
                         acc = 0f
-                        if (!locked && live) {
+                        if (down && Playback.ctrl && !locked) {
+                            Playback.minimize()
+                        } else if (!locked && live) {
                             val upNext = Store.swipeUpNext()
                             if (up) Playback.zap(ctx, if (upNext) 1 else -1) else if (down) Playback.zap(ctx, if (upNext) -1 else 1)
                         }

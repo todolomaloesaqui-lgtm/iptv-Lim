@@ -6,3 +6,8 @@ LUMIO - reproductor pantalla completa + mini reproductor + boton de busqueda
 - Playback.kt: Playback.plot (sinopsis) y Nav.miniW (tamano del mini reproductor).
 - app/build.gradle.kts: material-icons-extended.
 No se compilo en el entorno de preparacion: el primer build en GitHub Actions es la prueba.
+
+Segunda ronda:
+- Reproductor en linea (ficha de pelicula/serie) con los mismos botones circulares.
+- En pantalla completa con controles visibles, deslizar hacia abajo minimiza al mini reproductor con animacion de encogerse (y crece al volver).
+- Se elimino la seccion Inicio de la navegacion (la app abre en TV en vivo).

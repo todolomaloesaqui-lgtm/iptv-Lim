@@ -16,6 +16,13 @@ import android.provider.Settings
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.material.icons.Icons
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.material.icons.rounded.ClosedCaption as RiCc
+import androidx.compose.material.icons.rounded.Replay10 as RiBack10
+import androidx.compose.material.icons.rounded.Forward10 as RiFwd10
+import androidx.compose.material.icons.rounded.Fullscreen as RiFull
+import androidx.compose.material.icons.rounded.FullscreenExit as RiFullExit
 import androidx.compose.material.icons.rounded.SkipPrevious as RiPrev
 import androidx.compose.material.icons.rounded.SkipNext as RiNext
 import androidx.compose.material.icons.rounded.Pause as RiPause
@@ -371,7 +378,7 @@ fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: (
     val hasSeries by produceState(src !is M3u, src) {
         value = withContext(Dispatchers.IO) { runCatching { (src as? M3u)?.hasSeries() ?: true }.getOrDefault(false) }
     }
-    val sections = Section.values().filter { hasSeries || it != Section.SERIES }
+    val sections = Section.values().filter { it != Section.HOME && (hasSeries || it != Section.SERIES) }
     val liveOpen = Playback.expanded && Playback.current?.live == true
     BackHandler(enabled = Nav.searching) { Nav.searching = false }
     LaunchedEffect(Playback.expanded, Playback.current) {
@@ -1403,12 +1410,24 @@ fun ChannelPanel(modifier: Modifier) {
 fun FullscreenView() {
     val cur = Playback.current
     val live = cur != null && cur.live
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+    val out = Playback.minimizing
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    // t: 0 = tamaño mini, 1 = pantalla completa
+    val t by animateFloatAsState(if (entered && !out) 1f else 0f, tween(300), label = "fsAnim")
+    LaunchedEffect(out) { if (out) { delay(310); Playback.collapse() } }
+    BoxWithConstraints(Modifier.fillMaxSize().background(BG)) {
         val ratio = maxWidth.value / maxHeight.value.coerceAtLeast(1f)
-        PlayerSurface(Modifier.fillMaxSize(), fullscreen = true, screenRatio = ratio)
-        LumioFullscreenControls()
-        VideoOverlays()
-        if (live && Playback.chanList) ChannelPanel(Modifier.align(Alignment.CenterEnd))
+        val f = 0.3f + 0.7f * t
+        Box(
+            Modifier.align(Alignment.BottomEnd).fillMaxWidth(f).fillMaxHeight(f)
+                .clip(RoundedCornerShape((16f * (1f - t)).dp)).background(Color.Black)
+        ) {
+            PlayerSurface(Modifier.fillMaxSize(), fullscreen = true, screenRatio = ratio)
+            LumioFullscreenControls()
+            VideoOverlays()
+            if (live && Playback.chanList) ChannelPanel(Modifier.align(Alignment.CenterEnd))
+        }
     }
 }
 
@@ -1554,8 +1573,8 @@ fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: (
             Row(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (full && live && Playback.channels.isNotEmpty()) CtlChip("☰ Canales") { Playback.chanList = true }
                 if (full) CtlChip("⤢ " + RESIZE_LABELS[Playback.resize]) { Playback.cycleResize() }
-                CtlChip("CC") { showTracks = true }
-                if (onClose != null) IconTap(Ic.CLOSE) { onClose() }
+                CircBtn(Icons.Rounded.RiCc, "Subtítulos", 34.dp) { showTracks = true }
+                if (onClose != null) { Spacer(Modifier.width(6.dp)); CircBtn(Icons.Rounded.RiClose, "Cerrar", 34.dp) { onClose() } }
             }
             // brillo (izquierda)
             Column(Modifier.align(Alignment.CenterStart).padding(start = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1573,15 +1592,18 @@ fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: (
                     Playback.tick++
                 }
             }
-            // cápsula central
-            Row(
-                Modifier.align(Alignment.Center).clip(RoundedCornerShape(40.dp)).background(Color(0xB3000000))
-                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(40.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                IconTap(Ic.PREV) { Playback.tick++; miniSkip(ctx, -1) }
-                IconTap(if (Playback.wantPlay) Ic.PAUSE else Ic.PLAY, 52.dp) { Playback.tick++; e?.let { it.playWhenReady = !it.playWhenReady } }
-                IconTap(Ic.NEXT) { Playback.tick++; miniSkip(ctx, 1) }
+            // controles centrales (mismo estilo que pantalla completa)
+            Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircBtn(Icons.Rounded.RiPrev, "Anterior", 34.dp, ring = LRed) { miniSkip(ctx, -1) }
+                if (!live) CircBtn(Icons.Rounded.RiBack10, "Retroceder", 32.dp) { e?.seekTo((e.currentPosition - 10_000L).coerceAtLeast(0L)) }
+                CircBtn(
+                    if (Playback.wantPlay) Icons.Rounded.RiPause else Icons.Rounded.RiPlay, "Reproducir o pausar", 50.dp,
+                    ring = Color.Transparent, bg = LPlayBg
+                ) { e?.let { it.playWhenReady = !it.playWhenReady } }
+                if (!live) CircBtn(Icons.Rounded.RiFwd10, "Adelantar", 32.dp) {
+                    e?.let { pl -> val t = pl.currentPosition + 10_000L; pl.seekTo(if (pl.duration > 0) t.coerceAtMost(pl.duration) else t) }
+                }
+                CircBtn(Icons.Rounded.RiNext, "Siguiente", 34.dp, ring = LRed) { miniSkip(ctx, 1) }
             }
             // barra de progreso (películas y episodios)
             if (!live && e != null) {
@@ -1607,7 +1629,7 @@ fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: (
                 }
             }
             Box(Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 2.dp)) {
-                IconTap(if (full) Ic.FULL_EXIT else Ic.FULL) { Playback.tick++; Playback.fs = !Playback.fs }
+                CircBtn(if (full) Icons.Rounded.RiFullExit else Icons.Rounded.RiFull, "Pantalla completa", 34.dp) { Playback.fs = !Playback.fs }
             }
         }
     }
@@ -1738,7 +1760,7 @@ fun MiniPlayer(onExpand: () -> Unit) {
                     if (zoom != 1f) tick++
                 }
             },
-            enter = fadeIn() + scaleIn(initialScale = 0.3f, transformOrigin = TransformOrigin(0.5f, 0f)) + slideInVertically { -it / 3 }
+            enter = fadeIn() + scaleIn(initialScale = 0.5f, transformOrigin = TransformOrigin(1f, 1f))
         ) {
             Box(
                 Modifier.width(wDp.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(Color.Black)

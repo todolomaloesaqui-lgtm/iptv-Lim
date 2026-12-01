@@ -26,7 +26,7 @@ val RESIZE_LABELS = listOf("Automático", "Ajustar", "Zoom", "Estirar")
 
 /** Estado de navegación que sobrevive al abrir y cerrar pantallas (para volver a la misma sección). */
 object Nav {
-    var sec by mutableStateOf(Section.HOME)
+    var sec by mutableStateOf(Section.LIVE)
     var searching by mutableStateOf(false)
     var searchQ by mutableStateOf("")
     var liveCat by mutableStateOf<String?>(null)
@@ -56,6 +56,7 @@ object Playback {
     var title by mutableStateOf("")
     var note by mutableStateOf("")
     var plot by mutableStateOf("")
+    var minimizing by mutableStateOf(false)
     var banner by mutableStateOf("")
     var resize by mutableStateOf(0)
     var ctrl by mutableStateOf(true)
@@ -112,6 +113,7 @@ object Playback {
 
     fun start(c: Context, p: Play, expand: Boolean = true) {
         saveHist()
+        minimizing = false
         val e = player(c)
         note = ""
         e.setMediaItems(
@@ -129,7 +131,9 @@ object Playback {
         checkNext()
     }
 
-    fun collapse() { expanded = false; fs = false; chanList = false }
+    fun minimize() { ctrl = false; minimizing = true }
+
+    fun collapse() { expanded = false; fs = false; chanList = false; minimizing = false }
 
     fun cycleResize() {
         resize = (resize + 1) % 4
@@ -220,6 +224,6 @@ object Playback {
         exo?.release(); exo = null
         appCtx?.let { it.stopService(Intent(it, PlaybackService::class.java)) }
         svcOn = false
-        current = null; plot = ""; expanded = false; fs = false; chanList = false; playing = false; note = ""; banner = ""; nextPrompt = null; bright = -1f; buffering = false
+        current = null; plot = ""; minimizing = false; expanded = false; fs = false; chanList = false; playing = false; note = ""; banner = ""; nextPrompt = null; bright = -1f; buffering = false
     }
 }
