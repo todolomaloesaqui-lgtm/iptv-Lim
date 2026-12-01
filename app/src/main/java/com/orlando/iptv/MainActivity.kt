@@ -783,7 +783,7 @@ fun ChannelCard(src: Source, c: Item, num: Int, onClick: () -> Unit) {
                     }
                     Spacer(Modifier.height(8.dp))
                     val frac = ((nowSec - now.start).toFloat() / (now.stop - now.start).coerceAtLeast(1)).coerceIn(0f, 1f)
-                    LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().height(3.dp), color = ORANGE, trackColor = Color(0xFF2A1013)
+                    LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().height(3.dp), color = ORANGE, trackColor = Color(0xFF2A1013))
                 } else {
                     Text("En vivo", color = ORANGE, fontSize = 13.sp)
                 }
