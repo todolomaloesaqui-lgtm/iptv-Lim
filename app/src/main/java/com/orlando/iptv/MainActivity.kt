@@ -133,8 +133,6 @@ var LINE: Color by mutableStateOf(Color(0xFF351215))
 var SEL: Color by mutableStateOf(Color(0xFF2A1013))
 var PLAYBG: Color by mutableStateOf(Color(0xFF8E2A1F))
 val GRAY = Color(0xFFCACACA)
-val LRed = Color(0xFFE50914)
-val LPlayBg = Color(0xFF8E2A1F)
 
 fun applyMonet(c: Context) {
     if (Build.VERSION.SDK_INT < 31) return
