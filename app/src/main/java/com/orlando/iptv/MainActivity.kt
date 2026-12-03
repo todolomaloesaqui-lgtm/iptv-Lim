@@ -54,6 +54,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkHorizontally
@@ -688,7 +691,20 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
     BackHandler(enabled = s != null) { if (Playback.fs) Playback.fs = false else { Playback.collapse(); Nav.guide = false } }
     val sh = shown
     fun play(c: Item) = Playback.start(ctx, Play(listOf(src.url(c)), listOf(c.name), 0, c, live = true))
-    Column(Modifier.fillMaxSize()) {
+    // encabezado que se oculta al bajar por la lista y reaparece al subir
+    var headerVisible by remember { mutableStateOf(true) }
+    val lsState = Nav.listState("LIVE")
+    val atTop by remember { derivedStateOf { lsState.firstVisibleItemIndex == 0 && lsState.firstVisibleItemScrollOffset == 0 } }
+    val headerShow = headerVisible || atTop || Nav.liveSearch
+    val headerConn = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < -8f) headerVisible = false else if (available.y > 8f) headerVisible = true
+                return Offset.Zero
+            }
+        }
+    }
+    Column(Modifier.fillMaxSize().nestedScroll(headerConn)) {
         if (s != null) {
             VideoArea(onCollapse = { Playback.collapse(); Nav.guide = false })
             val num = (sh?.indexOfFirst { it.id == s.id } ?: -1) + 1
@@ -717,6 +733,7 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
                 }
             }
         } else {
+            AnimatedVisibility(visible = headerShow, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 RoundBtn("☰") { showCats = true }
                 Spacer(Modifier.width(12.dp))
@@ -733,6 +750,7 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
                 Spacer(Modifier.width(8.dp))
                 RoundBtn("⇅") { Nav.liveAz = !Nav.liveAz }
                 if (Store.mv.isNotEmpty()) { Spacer(Modifier.width(8.dp)); RoundBtn("▦") { onMulti() } }
+            }
             }
         }
         if (s == null && cats.isNotEmpty()) ChipBar(listOf("Todos", "Favoritos") + cats.map { it.name }, order.indexOf(catId).coerceAtLeast(0)) { Nav.liveCat = order[it] }
