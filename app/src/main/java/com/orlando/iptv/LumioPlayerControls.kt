@@ -347,7 +347,7 @@ fun BoxScope.LumioFullscreenControls() {
             }
 
             // ── INFERIOR COMPLETA: Fila de controles + Barra progreso + Chips ──
-            LaunchedEffect(Unit) { if (tv) { delay(120); runCatching { playFocus.requestFocus() } } }
+            LaunchedEffect(Unit) { if (tv || Remote.active) { delay(120); runCatching { playFocus.requestFocus() } } }
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)
             ) {

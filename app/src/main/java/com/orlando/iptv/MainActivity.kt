@@ -202,8 +202,16 @@ class MainActivity : ComponentActivity() {
 
     /** Control remoto / teclas multimedia (Android TV, Bluetooth, auriculares). */
     override fun dispatchKeyEvent(ev: android.view.KeyEvent): Boolean {
+        // Cualquier pulsación de mando activa los aros de foco de la interfaz.
+        if (ev.action == android.view.KeyEvent.ACTION_DOWN) Remote.key()
         if (ev.action == android.view.KeyEvent.ACTION_DOWN && Playback.current != null && handleRemote(ev.keyCode)) return true
         return super.dispatchKeyEvent(ev)
+    }
+
+    /** Al tocar la pantalla se ocultan los aros de foco del modo mando. */
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) Remote.touch()
+        return super.dispatchTouchEvent(ev)
     }
 
     private fun handleRemote(code: Int): Boolean {
@@ -291,7 +299,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun Modifier.focusBorder(shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(8.dp)): Modifier {
     var f by remember { mutableStateOf(false) }
-    return this.onFocusChanged { f = it.isFocused }.border(if (f) 3.dp else 2.dp, if (f) Color.White else Color.Transparent, shape)
+    // El aro solo se ve con mando/TV: en táctil no queremos marcar el primer elemento.
+    val show = Remote.active || isTv(LocalContext.current)
+    return this.onFocusChanged { f = it.isFocused }
+        .border(if (f && show) 3.dp else 2.dp, if (f && show) Color.White else Color.Transparent, shape)
 }
 
 @Composable
@@ -391,6 +402,8 @@ fun App() {
 
 @Composable
 fun Login(onOk: (Source) -> Unit) {
+    val ctx = LocalContext.current
+    val first = rememberInitialFocus("login", enabled = isTv(ctx))
     var m3u by remember { mutableStateOf(false) }
     var url by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
@@ -410,7 +423,7 @@ fun Login(onOk: (Source) -> Unit) {
             Tab(selected = m3u, onClick = { m3u = true }, text = { Text("Lista M3U") })
         }
         Spacer(Modifier.height(16.dp))
-        OutlinedTextField(url, { url = it }, label = { Text(if (m3u) "URL de la lista (.m3u)" else "Servidor (http://host:puerto)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(url, { url = it }, label = { Text(if (m3u) "URL de la lista (.m3u)" else "Servidor (http://host:puerto)") }, singleLine = true, modifier = Modifier.fillMaxWidth().focusRequester(first))
         if (!m3u) {
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(user, { user = it }, label = { Text("Usuario") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -437,6 +450,7 @@ fun Login(onOk: (Source) -> Unit) {
 
 @Composable
 fun HomeDashboard(onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onNavigate: (Section) -> Unit) {
+    val first = rememberInitialFocus("home")
     val history = Store.hist.toList().take(12)
     val favorites = Store.favs.toList().take(20)
     val recentItems = history.map { it.item }.distinctBy { it.kind to it.id }
@@ -451,7 +465,7 @@ fun HomeDashboard(onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onNavigate: (S
             }
             item {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    HomeShortcut("TV en vivo", "◉", Section.LIVE, onNavigate, Modifier.weight(1f))
+                    HomeShortcut("TV en vivo", "◉", Section.LIVE, onNavigate, Modifier.weight(1f).focusRequester(first))
                     HomeShortcut("Películas", "▣", Section.MOVIES, onNavigate, Modifier.weight(1f))
                     HomeShortcut("Series", "▤", Section.SERIES, onNavigate, Modifier.weight(1f))
                 }
@@ -689,6 +703,7 @@ fun OptChip(label: String, on: Boolean, onClick: () -> Unit) {
 @Composable
 fun SettingsScreen(onRefresh: () -> Unit, onLogout: () -> Unit) {
     val ctx = LocalContext.current
+    val first = rememberInitialFocus("settings")
     var buf by remember { mutableStateOf(Store.bufferSec()) }
     var ref by remember { mutableStateOf(Store.refreshHours()) }
     var auto by remember { mutableStateOf(Store.autoDlNext()) }
@@ -707,7 +722,8 @@ fun SettingsScreen(onRefresh: () -> Unit, onLogout: () -> Unit) {
         Text("Tiempo de búfer: " + (if (buf == 0) "automático" else "$buf s"), color = Color.White)
         Slider(
             value = buf.toFloat(), onValueChange = { buf = (it / 10f).roundToInt() * 10 }, valueRange = 0f..180f, steps = 17,
-            onValueChangeFinished = { Store.setBufferSec(buf); Playback.rebuildIfIdle() }
+            onValueChangeFinished = { Store.setBufferSec(buf); Playback.rebuildIfIdle() },
+            modifier = Modifier.focusRequester(first)
         )
         Text("Se aplica al iniciar el siguiente contenido.", color = GRAY, fontSize = 12.sp)
         Spacer(Modifier.height(12.dp))
@@ -816,6 +832,7 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
     val s: Item? = if (Playback.expanded && cur != null && cur.live) cur.item else null
     BackHandler(enabled = s != null) { if (Playback.fs) Playback.fs = false else { Playback.collapse(true); Nav.guide = false } }
     val sh = shown
+    val first = rememberInitialFocus("live|${sh?.isNotEmpty() == true}")
     fun play(c: Item) = Playback.start(ctx, Play(listOf(src.url(c)), listOf(c.name), 0, c, live = true))
     // encabezado que se oculta al bajar por la lista y reaparece al subir
     var headerVisible by remember { mutableStateOf(true) }
@@ -892,14 +909,18 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
                 if (gridCols > 1) {
                     itemsIndexed(sh.chunked(gridCols)) { ri, row ->
                         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                            row.forEachIndexed { ci, c -> ChannelCard(src, c, ri * gridCols + ci + 1, Modifier.weight(1f)) { play(c) } }
+                            row.forEachIndexed { ci, c ->
+                                val m = if (ri == 0 && ci == 0) Modifier.weight(1f).focusRequester(first) else Modifier.weight(1f)
+                                ChannelCard(src, c, ri * gridCols + ci + 1, m) { play(c) }
+                            }
                             repeat(gridCols - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 } else {
                     itemsIndexed(sh) { idx, c ->
-                        if (s == null) ChannelCard(src, c, idx + 1) { play(c) }
-                        else ChannelCompact(src, c, c.id == s.id) { play(c) }
+                        val m = if (idx == 0) Modifier.focusRequester(first) else Modifier
+                        if (s == null) ChannelCard(src, c, idx + 1, m) { play(c) }
+                        else ChannelCompact(src, c, c.id == s.id, m) { play(c) }
                     }
                 }
                 item { Spacer(Modifier.height(if (gridCols > 1) 24.dp else 100.dp)) }
@@ -984,7 +1005,7 @@ fun ChannelCard(src: Source, c: Item, num: Int, mod: Modifier = Modifier, onClic
 }
 
 @Composable
-fun ChannelCompact(src: Source, c: Item, selected: Boolean, onClick: () -> Unit) {
+fun ChannelCompact(src: Source, c: Item, selected: Boolean, mod: Modifier = Modifier, onClick: () -> Unit) {
     val fav = Store.favs.any { it.kind == Kind.LIVE && it.id == c.id }
     val progs by produceState<List<Prog>>(EpgCache.get(c.id) ?: emptyList(), c.id) {
         val cached = EpgCache.get(c.id)
@@ -996,7 +1017,7 @@ fun ChannelCompact(src: Source, c: Item, selected: Boolean, onClick: () -> Unit)
     }
     val nowTitle = progs.firstOrNull()?.title
     Row(
-        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp))
+        mod.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp))
             .background(if (selected) SEL else Color.Transparent).focusBorder().clickable(onClick = onClick).padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1034,15 +1055,16 @@ fun GuideList(src: Source, c: Item, modifier: Modifier) {
 }
 
 @Composable
-fun ChipBar(names: List<String>, selIndex: Int, onPick: (Int) -> Unit) {
+fun ChipBar(names: List<String>, selIndex: Int, onPick: (Int) -> Unit, first: FocusRequester? = null) {
     val st = rememberLazyListState()
     LaunchedEffect(selIndex) { st.animateScrollToItem(selIndex.coerceAtLeast(0)) }
     LazyRow(state = st, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
         itemsIndexed(names) { i, n ->
             val on = i == selIndex
+            val base = Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) BLUE else SURF).focusBorder().clickable { onPick(i) }.padding(horizontal = 14.dp, vertical = 8.dp)
             Text(
                 n, color = if (on) Color.White else GRAY, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1,
-                modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) BLUE else SURF).focusBorder().clickable { onPick(i) }.padding(horizontal = 14.dp, vertical = 8.dp)
+                modifier = if (i == 0 && first != null) base.focusRequester(first) else base
             )
         }
     }
@@ -1065,6 +1087,7 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
     val chosen = list?.firstOrNull { it.id == sel }
     val order = listOf("") + (list?.map { it.id } ?: emptyList())
     val selIdx = if (chosen == null) 0 else order.indexOf(chosen.id).coerceAtLeast(0)
+    val first = rememberInitialFocus("shelf|$kind|${list?.isNotEmpty() == true}")
     BackHandler(enabled = chosen != null) { Nav.shelfCats[kind.name] = "" }
     val grid by produceState<List<Item>?>(null, chosen?.id) {
         value = null
@@ -1095,7 +1118,7 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
                     Text(APP_NAME.uppercase(), fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp, color = BLUE)
                     if (LocalWide.current || LocalLand.current) RoundBtn("🔍", onSearch)
                 }
-                if (list != null && list.isNotEmpty()) ChipBar(listOf("Todas") + list.map { it.name }, selIdx) { Nav.shelfCats[kind.name] = order[it] }
+                if (list != null && list.isNotEmpty()) ChipBar(listOf("Todas") + list.map { it.name }, selIdx, { Nav.shelfCats[kind.name] = order[it] }, first)
             }
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f), state = shelfState) {
@@ -1321,6 +1344,7 @@ fun DetailScreen(src: Source, media: Item, onBack: () -> Unit) {
     val d = info
     val fav = Store.favs.any { it.kind == media.kind && it.id == media.id }
     val eps = d?.episodes ?: emptyList()
+    val first = rememberInitialFocus("detail|${media.kind}|${media.id}|${eps.isNotEmpty()}")
     val seasons = eps.groupBy { it.season }
     val rating = (d?.rating ?: "").ifBlank { media.rating }.replace(',', '.').toDoubleOrNull()
         ?.takeIf { it > 0 }?.let { String.format(Locale.getDefault(), "%.1f", it) } ?: ""
@@ -1345,11 +1369,11 @@ fun DetailScreen(src: Source, media: Item, onBack: () -> Unit) {
                         if (media.kind == Kind.MOVIE) {
                             Button(
                                 onClick = { Playback.plot = d?.plot.orEmpty(); Playback.start(ctx, Play(listOf(src.url(media)), listOf(media.name), 0, media)) },
-                                modifier = Modifier.height(46.dp)
+                                modifier = Modifier.height(46.dp).focusRequester(first)
                             ) { Text("▶  Reproducir", fontWeight = FontWeight.Bold) }
                             DownloadButton("Descargar") { download(src.url(media), media.name) }
                         } else if (eps.isNotEmpty()) {
-                            Button(onClick = { playFrom(0) }, modifier = Modifier.height(46.dp)) { Text("▶  Ver ahora", fontWeight = FontWeight.Bold) }
+                            Button(onClick = { playFrom(0) }, modifier = Modifier.height(46.dp).focusRequester(first)) { Text("▶  Ver ahora", fontWeight = FontWeight.Bold) }
                         }
                         FavHeart(fav, 34.dp, Modifier.padding(horizontal = 4.dp)) { Store.toggleFav(media) }
                     }
@@ -1388,6 +1412,7 @@ fun Downloads(onPlay: (Play) -> Unit) {
             delay(1000)
         }
     }
+    val first = rememberInitialFocus("downloads|${list.isNotEmpty()}")
     val dlState = Nav.listState("DOWNLOADS")
     var headerOn by remember { mutableStateOf(true) }
     val atTop by remember(dlState) { derivedStateOf { dlState.firstVisibleItemIndex == 0 && dlState.firstVisibleItemScrollOffset == 0 } }
@@ -1405,7 +1430,7 @@ fun Downloads(onPlay: (Play) -> Unit) {
     }
     LazyColumn(Modifier.fillMaxWidth().weight(1f), state = dlState) {
         if (list.isEmpty()) item { Text("Aún no hay descargas. Abre una película o episodio y toca ⬇.", color = GRAY, modifier = Modifier.padding(16.dp)) }
-        items(list) { d ->
+        itemsIndexed(list) { idx, d ->
             val title = String(d.request.data)
             val done = d.state == Download.STATE_COMPLETED
             val status = when (d.state) {
@@ -1418,7 +1443,7 @@ fun Downloads(onPlay: (Play) -> Unit) {
             Row(
                 Modifier.fillMaxWidth().focusBorder().clickable(enabled = done) {
                     onPlay(Play(listOf(d.request.uri.toString()), listOf(title), 0, null))
-                }.padding(start = 16.dp, top = 8.dp, bottom = 8.dp),
+                }.then(if (idx == 0) Modifier.focusRequester(first) else Modifier).padding(start = 16.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
@@ -1437,6 +1462,7 @@ fun hm(sec: Long): String = SimpleDateFormat("HH:mm", Locale.getDefault()).forma
 
 @Composable
 fun Search(src: Source, onOpen: (Item) -> Unit, onClose: () -> Unit) {
+    val first = rememberInitialFocus("search")
     val q = Nav.searchQ
     var res by remember { mutableStateOf<List<Item>?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -1458,7 +1484,7 @@ fun Search(src: Source, onOpen: (Item) -> Unit, onClose: () -> Unit) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onClose) { Text("←", color = Color.White, fontSize = 20.sp) }
-                OutlinedTextField(q, { Nav.searchQ = it }, label = { Text("Buscar películas, series y canales") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(q, { Nav.searchQ = it }, label = { Text("Buscar películas, series y canales") }, singleLine = true, modifier = Modifier.weight(1f).focusRequester(first))
             }
         }
         if (busy) item { Text("Buscando...", color = GRAY) }
@@ -1483,6 +1509,7 @@ fun Multiview(src: Source, onBack: () -> Unit) {
         LaunchedEffect(Unit) { onBack() }
         return
     }
+    val first = rememberInitialFocus("multi")
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Column(Modifier.fillMaxSize()) {
             list.chunked(2).forEach { row ->
@@ -1497,7 +1524,7 @@ fun Multiview(src: Source, onBack: () -> Unit) {
                 }
             }
         }
-        TextButton(onClick = onBack, modifier = Modifier.align(Alignment.TopStart).padding(top = 8.dp)) { Text("← Salir", color = Color.White) }
+        TextButton(onClick = onBack, modifier = Modifier.align(Alignment.TopStart).padding(top = 8.dp).focusRequester(first)) { Text("← Salir", color = Color.White) }
         Text("Toca para activar el audio · mantén pulsado para quitar", color = GRAY, fontSize = 11.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(4.dp))
     }
 }
@@ -1607,7 +1634,7 @@ fun ChannelPanel(modifier: Modifier) {
     val state = rememberLazyListState(initialFirstVisibleItemIndex = (idx - 2).coerceAtLeast(0))
     val curFocus = remember { FocusRequester() }
     val tvMode = remember { isTv(ctx) }
-    LaunchedEffect(Unit) { if (tvMode) { delay(150); runCatching { curFocus.requestFocus() } } }
+    LaunchedEffect(Unit) { if (tvMode || Remote.active) { delay(150); runCatching { curFocus.requestFocus() } } }
     Column(modifier.fillMaxHeight().width(300.dp).background(Color(0xF2000000))) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Canales", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
