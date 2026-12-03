@@ -12,7 +12,17 @@ android {
         versionCode = 100 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
         versionName = "1.2.2"
     }
+    signingConfigs {
+        create("lumio") {
+            storeFile = file("lumio.keystore")
+            storePassword = "lumio123"
+            keyAlias = "lumio"
+            keyPassword = "lumio123"
+            storeType = "pkcs12"
+        }
+    }
     buildTypes {
+        getByName("debug") { signingConfig = signingConfigs.getByName("lumio") }
     }
     buildFeatures { compose = true }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
