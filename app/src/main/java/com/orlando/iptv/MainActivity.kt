@@ -128,15 +128,15 @@ import kotlinx.coroutines.withContext
 
 const val APP_NAME = "Lumio"
 // Colores del tema: en Android 12+ se llenan con Monet (colores del fondo de pantalla).
-var BG by mutableStateOf(Color(0xFF000000))
-var CARD by mutableStateOf(Color(0xFF121212))
-var BLUE by mutableStateOf(Color(0xFFE50914))      // acento
-var ORANGE by mutableStateOf(Color(0xFFE50914))    // acento
-var ONACC by mutableStateOf(Color.White)           // texto sobre el acento
-var SURF by mutableStateOf(SURF)      // chips / fondos de tarjetas
-var LINE by mutableStateOf(LINE)      // bordes
-var SEL by mutableStateOf(SEL)       // elemento seleccionado
-var PLAYBG by mutableStateOf(Color(0xFF8E2A1F))    // botón play
+var BG: Color by mutableStateOf(Color(0xFF000000))
+var CARD: Color by mutableStateOf(Color(0xFF121212))
+var BLUE: Color by mutableStateOf(Color(0xFFE50914))      // acento
+var ORANGE: Color by mutableStateOf(Color(0xFFE50914))    // acento
+var ONACC: Color by mutableStateOf(Color.White)           // texto sobre el acento
+var SURF: Color by mutableStateOf(Color(0xFF140707))      // chips / fondos de tarjetas
+var LINE: Color by mutableStateOf(Color(0xFF351215))      // bordes
+var SEL: Color by mutableStateOf(Color(0xFF2A1013))       // elemento seleccionado
+var PLAYBG: Color by mutableStateOf(Color(0xFF8E2A1F))    // botón play
 val GRAY = Color(0xFFCACACA)
 
 fun applyMonet(c: Context) {
