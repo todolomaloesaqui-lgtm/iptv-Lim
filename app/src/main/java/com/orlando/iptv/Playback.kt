@@ -24,7 +24,6 @@ data class NextDl(val url: String, val title: String)
 
 val RESIZE_LABELS = listOf("Automático", "Ajustar", "Zoom", "Estirar")
 
-/** Estado de navegación que sobrevive al abrir y cerrar pantallas (para volver a la misma sección). */
 object Nav {
     var sec by mutableStateOf(Section.LIVE)
     var searching by mutableStateOf(false)
@@ -36,7 +35,7 @@ object Nav {
     var guide by mutableStateOf(false)
     var navExpanded by mutableStateOf(true)
     var retry by mutableStateOf(0)
-    var backSec: Section? = null   // sección a la que volver al minimizar un canal en vivo
+    var backSec: Section? = null
     var miniPos: androidx.compose.ui.geometry.Offset? = null
     var miniW: Float? = null
     val shelfCats = mutableStateMapOf<String, String>()
@@ -48,7 +47,6 @@ object Nav {
     }
 }
 
-/** Un único reproductor para toda la app: sigue sonando en miniatura mientras navegas. */
 object Playback {
     var exo: ExoPlayer? = null
     var current by mutableStateOf<Play?>(null)
@@ -59,9 +57,9 @@ object Playback {
     var note by mutableStateOf("")
     var plot by mutableStateOf("")
     var minimizing by mutableStateOf(false)
-    var miniAnim by mutableStateOf(false)   // animación de encogerse hacia la ventana flotante
-    var miniFromAnim = false   // la ventana flotante viene de la animación de minimizar: sin entrada ni controles al final
-    var dragT by mutableStateOf(0f)   // 0 = pantalla completa, 1 = mini (arrastre tipo YouTube)
+    var miniAnim by mutableStateOf(false)
+    var miniFromAnim = false
+    var dragT by mutableStateOf(0f)
     var banner by mutableStateOf("")
     var resize by mutableStateOf(0)
     var ctrl by mutableStateOf(true)
@@ -77,6 +75,8 @@ object Playback {
     var videoRatio by mutableStateOf(0f)
     var src: Source? = null
     var channels: List<Item> = emptyList()
+    // NUEVO: evita liberar el ExoPlayer mientras la app está en PiP
+    var inPip by mutableStateOf(false)
 
     fun player(c: Context): ExoPlayer {
         exo?.let { return it }
@@ -141,7 +141,6 @@ object Playback {
 
     fun minimize() { ctrl = false; minimizing = true }
 
-    /** Minimiza a la ventana flotante y regresa a la sección donde estabas. */
     fun collapse(animate: Boolean = false) {
         if (current?.live == true) { Nav.backSec?.let { Nav.sec = it }; Nav.backSec = null }
         miniAnim = animate && current != null
@@ -232,12 +231,20 @@ object Playback {
         Store.putHist(Hist(item, cur.localConfiguration?.uri.toString(), cur.mediaMetadata.title?.toString() ?: item.name, e.currentPosition, dur))
     }
 
+    /**
+     * Detiene la reproducción.
+     * FIX: si la app está en PiP (inPip=true) NO libera el ExoPlayer.
+     * Esto elimina el "pestañeo" y el reinicio de la reproducción al
+     * minimizar / volver de PiP o al entrar a pantalla completa.
+     */
     fun stop() {
         saveHist()
-        exo?.release(); exo = null
+        if (!inPip) { exo?.release(); exo = null }
         appCtx?.let { it.stopService(Intent(it, PlaybackService::class.java)) }
         svcOn = false
         Nav.backSec = null; miniAnim = false
-        current = null; plot = ""; minimizing = false; dragT = 0f; expanded = false; fs = false; chanList = false; playing = false; note = ""; banner = ""; nextPrompt = null; bright = -1f; buffering = false
+        current = null; plot = ""; minimizing = false; dragT = 0f
+        expanded = false; fs = false; chanList = false; playing = false
+        note = ""; banner = ""; nextPrompt = null; bright = -1f; buffering = false
     }
 }
