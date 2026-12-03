@@ -35,6 +35,7 @@ object Nav {
     var liveAz by mutableStateOf(false)
     var guide by mutableStateOf(false)
     var navExpanded by mutableStateOf(true)
+    var retry by mutableStateOf(0)
     var miniPos: androidx.compose.ui.geometry.Offset? = null
     var miniW: Float? = null
     val shelfCats = mutableStateMapOf<String, String>()

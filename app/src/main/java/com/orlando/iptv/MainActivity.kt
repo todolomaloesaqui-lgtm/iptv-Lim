@@ -112,6 +112,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import coil.Coil
+import coil.ImageLoader
 import coil.compose.AsyncImage
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -143,6 +145,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Store.init(this)
         Playback.resize = Store.resizeMode()
+        Coil.setImageLoader(
+            ImageLoader.Builder(this)
+                .okHttpClient {
+                    okhttp3.OkHttpClient.Builder()
+                        .addInterceptor { ch -> ch.proceed(ch.request().newBuilder().header("User-Agent", "Mozilla/5.0").build()) }
+                        .build()
+                }
+                .crossfade(true)
+                .build()
+        )
         if (Build.VERSION.SDK_INT >= 28) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -558,6 +570,7 @@ fun SettingsScreen(onRefresh: () -> Unit, onLogout: () -> Unit) {
     var aud by remember { mutableStateOf(Store.audioLang()) }
     var sub by remember { mutableStateOf(Store.subLang()) }
     var fmt by remember { mutableStateOf(Playback.resize) }
+    var online by remember { mutableStateOf(Store.onlinePosters()) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("Ajustes", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
 
@@ -615,6 +628,8 @@ fun SettingsScreen(onRefresh: () -> Unit, onLogout: () -> Unit) {
             Toast.makeText(ctx, "Categorías restauradas", Toast.LENGTH_SHORT).show()
         }) { Text("Mostrar categorías ocultas") }
 
+        SettingSwitch("Buscar carátulas en línea si faltan o se repiten", online) { online = it; Store.setOnlinePosters(it) }
+
         SettingHeader("Cuenta")
         Button(onClick = onLogout) { Text("Cerrar sesión") }
         Spacer(Modifier.height(16.dp))
@@ -648,11 +663,16 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
     val cats by produceState<List<Category>>(emptyList()) {
         value = withContext(Dispatchers.IO) { runCatching { src.categories(Kind.LIVE) }.getOrDefault(emptyList()) }
     }
-    val loaded by produceState<List<Item>?>(null, catId) {
+    var liveErr by remember { mutableStateOf<String?>(null) }
+    val loaded by produceState<List<Item>?>(null, catId, Nav.retry) {
         val c = catId
         value = null
-        value = if (c == "FAV") emptyList() else withContext(Dispatchers.IO) {
-            runCatching { if (c == null) src.all(Kind.LIVE) else src.items(Kind.LIVE, c) }.getOrDefault(emptyList())
+        if (c == "FAV") {
+            value = emptyList()
+        } else {
+            val r = withContext(Dispatchers.IO) { runCatching { if (c == null) src.all(Kind.LIVE) else src.items(Kind.LIVE, c) } }
+            liveErr = r.exceptionOrNull()?.let { it.message ?: "Error de conexión" }
+            value = r.getOrDefault(emptyList())
         }
     }
     val base = if (catId == "FAV") Store.favs.filter { it.kind == Kind.LIVE } else loaded
@@ -721,12 +741,12 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
         } else if (sh == null) {
             Box(Modifier.fillMaxWidth().weight(1f), Alignment.Center) { CircularProgressIndicator(color = ORANGE) }
         } else if (sh.isEmpty()) {
-            Text("No hay canales.", color = GRAY, modifier = Modifier.padding(16.dp))
+            if (liveErr != null) ErrorBox(liveErr ?: "") { Nav.retry++ } else Text("No hay canales.", color = GRAY, modifier = Modifier.padding(16.dp))
         } else {
             LazyColumn(Modifier.fillMaxWidth().weight(1f), state = Nav.listState("LIVE")) {
                 itemsIndexed(sh) { idx, c ->
                     if (s == null) ChannelCard(src, c, idx + 1) { play(c) }
-                    else ChannelCompact(c, c.id == s.id) { play(c) }
+                    else ChannelCompact(src, c, c.id == s.id) { play(c) }
                 }
                 item { Spacer(Modifier.height(100.dp)) }
             }
@@ -805,9 +825,17 @@ fun ChannelCard(src: Source, c: Item, num: Int, onClick: () -> Unit) {
 }
 
 @Composable
-fun ChannelCompact(c: Item, selected: Boolean, onClick: () -> Unit) {
+fun ChannelCompact(src: Source, c: Item, selected: Boolean, onClick: () -> Unit) {
     val fav = Store.favs.any { it.kind == Kind.LIVE && it.id == c.id }
-    val nowTitle = EpgCache.get(c.id)?.firstOrNull()?.title
+    val progs by produceState<List<Prog>>(EpgCache.get(c.id) ?: emptyList(), c.id) {
+        val cached = EpgCache.get(c.id)
+        if (cached != null) value = cached else {
+            val r = withContext(Dispatchers.IO) { runCatching { src.epg(c) }.getOrDefault(emptyList()) }
+            EpgCache.put(c.id, r)
+            value = r
+        }
+    }
+    val nowTitle = progs.firstOrNull()?.title
     Row(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp))
             .background(if (selected) Color(0xFF2A1013) else Color.Transparent).focusBorder().clickable(onClick = onClick).padding(10.dp),
@@ -840,7 +868,7 @@ fun GuideList(src: Source, c: Item, modifier: Modifier) {
         else items(l) { p ->
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                 Text("${hm(p.start)}–${hm(p.stop)}", color = ORANGE, fontSize = 14.sp, modifier = Modifier.width(110.dp))
-                Text(p.title, color = Color.White, fontSize = 15.sp)
+                Text(p.title, color = if (p.start <= System.currentTimeMillis() / 1000 && p.stop > System.currentTimeMillis() / 1000) ORANGE else Color.White, fontSize = 15.sp)
             }
         }
     }
@@ -865,9 +893,12 @@ fun ChipBar(names: List<String>, selIndex: Int, onPick: (Int) -> Unit) {
 fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onSearch: () -> Unit) {
     val ctx = LocalContext.current
     val cfg = LocalConfiguration.current
-    val cats by produceState<List<Category>?>(null, kind) {
+    var shelfErr by remember { mutableStateOf<String?>(null) }
+    val cats by produceState<List<Category>?>(null, kind, Nav.retry) {
         value = null
-        value = withContext(Dispatchers.IO) { runCatching { src.categories(kind) }.getOrDefault(emptyList()) }
+        val r = withContext(Dispatchers.IO) { runCatching { src.categories(kind) } }
+        shelfErr = r.exceptionOrNull()?.let { it.message ?: "Error de conexión" }
+        value = r.getOrDefault(emptyList())
     }
     val list = cats?.filter { "${kind.name}|${it.id}" !in Store.hidden }
     val hiddenCount = Store.hidden.count { it.startsWith("${kind.name}|") }
@@ -896,7 +927,7 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
                 if (resume.isNotEmpty()) item { ResumeRow(resume, onPlay) }
                 if (favs.isNotEmpty()) item { ItemRow("Mis favoritos", favs, onOpen) }
                 if (list == null) item { Box(Modifier.fillMaxWidth().height(240.dp), Alignment.Center) { CircularProgressIndicator() } }
-                else if (list.isEmpty()) item { Text("No hay contenido en esta sección.", color = GRAY, modifier = Modifier.padding(16.dp)) }
+                else if (list.isEmpty()) item { if (shelfErr != null) ErrorBox(shelfErr ?: "") { Nav.retry++ } else Text("No hay contenido en esta sección.", color = GRAY, modifier = Modifier.padding(16.dp)) }
                 else itemsIndexed(list) { idx, c ->
                     CategoryRow(
                         src, kind, c, idx == 0, onOpen,
@@ -980,7 +1011,7 @@ fun ResumeRow(list: List<Hist>, onPlay: (Play) -> Unit) {
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(list) { h ->
                 Column(Modifier.width((170 * s).dp).focusBorder().clickable { onPlay(Play(listOf(h.url), listOf(h.title), 0, h.item, h.pos)) }) {
-                    AsyncImage(model = h.item.img, contentDescription = null, contentScale = ContentScale.Crop,
+                    AsyncImage(model = rememberImg(h.item), contentDescription = null, contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxWidth().height((96 * s).dp).clip(RoundedCornerShape(8.dp)).background(CARD))
                     LinearProgressIndicator(progress = { (h.pos.toFloat() / h.dur.coerceAtLeast(1)).coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth().height(3.dp), color = BLUE, trackColor = CARD)
@@ -995,7 +1026,7 @@ fun ResumeRow(list: List<Hist>, onPlay: (Play) -> Unit) {
 fun Hero(media: Item, onOpen: (Item) -> Unit) {
     val wide = LocalWide.current
     Box(Modifier.fillMaxWidth().height(if (wide) 360.dp else 420.dp)) {
-        AsyncImage(model = media.img, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        AsyncImage(model = rememberImg(media), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to BG)))
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth(if (wide) 0.5f else 1f).padding(16.dp)) {
             Text(media.name, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1022,7 +1053,7 @@ fun Poster(media: Item, onOpen: (Item) -> Unit, width: Dp? = null) {
             })
     ) {
         AsyncImage(
-            model = media.img, contentDescription = media.name,
+            model = rememberImg(media), contentDescription = media.name,
             contentScale = if (live) ContentScale.Fit else ContentScale.Crop,
             modifier = Modifier.fillMaxWidth().height(if (width != null && !live) width * 1.5f else ((if (live) 80 else 180) * s).dp).clip(RoundedCornerShape(8.dp)).background(CARD)
         )
@@ -1036,7 +1067,7 @@ fun DetailHero(media: Item, d: Detail?, rating: String, onBack: () -> Unit) {
     val dur = d?.duration ?: ""
     Box(Modifier.fillMaxWidth().height(380.dp)) {
         AsyncImage(
-            model = (d?.backdrop ?: "").ifBlank { media.img }, contentDescription = null, contentScale = ContentScale.Crop,
+            model = (d?.backdrop ?: "").ifBlank { rememberImg(media) }, contentDescription = null, contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.4f to Color.Transparent, 1f to BG)))
@@ -1046,7 +1077,7 @@ fun DetailHero(media: Item, d: Detail?, rating: String, onBack: () -> Unit) {
         ) { Text("←", color = Color.White, fontSize = 22.sp) }
         Row(Modifier.align(Alignment.BottomStart).padding(16.dp), verticalAlignment = Alignment.Bottom) {
             AsyncImage(
-                model = media.img, contentDescription = null, contentScale = ContentScale.Crop,
+                model = rememberImg(media), contentDescription = null, contentScale = ContentScale.Crop,
                 modifier = Modifier.width(120.dp).height(180.dp).clip(RoundedCornerShape(14.dp)).background(CARD)
             )
             Spacer(Modifier.width(16.dp))
@@ -1085,7 +1116,7 @@ fun EpisodeRow(media: Item, e: Episode, cur: Boolean, onPlay: () -> Unit, onDown
         verticalAlignment = Alignment.CenterVertically
     ) {
         AsyncImage(
-            model = e.img.ifBlank { media.img }, contentDescription = null, contentScale = ContentScale.Crop,
+            model = e.img.ifBlank { rememberImg(media) }, contentDescription = null, contentScale = ContentScale.Crop,
             modifier = Modifier.width(128.dp).height(72.dp).clip(RoundedCornerShape(12.dp)).background(CARD)
         )
         Spacer(Modifier.width(14.dp))
@@ -1847,5 +1878,28 @@ fun VolumePill(modifier: Modifier) {
             value = vol, onValueChange = { vol = it; am.setStreamVolume(AudioManager.STREAM_MUSIC, it.roundToInt(), 0) },
             valueRange = 0f..max.toFloat(), modifier = Modifier.width(150.dp)
         )
+    }
+}
+
+
+/** Si el proveedor no trae carátula, o repite la misma imagen en varios títulos, la busca en línea. */
+@Composable
+fun rememberImg(media: Item): String {
+    val bad = media.kind != Kind.LIVE && Store.onlinePosters() && (media.img.isBlank() || ImgFix.isPlaceholder(media.img))
+    if (!bad) return media.img
+    val url by produceState(ImgFix.cached(media) ?: "", media.id, media.kind) {
+        if (value.isEmpty()) value = withContext(Dispatchers.IO) { ImgFix.lookup(media) } ?: ""
+    }
+    return url
+}
+
+@Composable
+fun ErrorBox(msg: String, onRetry: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("No se pudo cargar el contenido", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Spacer(Modifier.height(6.dp))
+        Text(msg.take(120), color = GRAY, fontSize = 12.sp)
+        Spacer(Modifier.height(14.dp))
+        Button(onClick = onRetry) { Text("Reintentar") }
     }
 }

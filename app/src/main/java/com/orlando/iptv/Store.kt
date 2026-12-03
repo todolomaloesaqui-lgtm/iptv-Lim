@@ -39,8 +39,8 @@ object EpgCache {
     @Synchronized fun put(id: String, l: List<Prog>) { map[id] = System.currentTimeMillis() to l }
 }
 
-fun Item.json(): JSONObject = JSONObject().put("k", kind.name).put("id", id).put("n", name).put("i", img).put("e", ext).put("r", rating).put("u", url)
-fun itemOf(o: JSONObject) = Item(Kind.valueOf(o.getString("k")), o.getString("id"), o.getString("n"), o.optString("i"), o.optString("e", "mp4"), o.optString("r"), o.optString("u"))
+fun Item.json(): JSONObject = JSONObject().put("k", kind.name).put("id", id).put("n", name).put("i", img).put("e", ext).put("r", rating).put("u", url).put("g", epg)
+fun itemOf(o: JSONObject) = Item(Kind.valueOf(o.getString("k")), o.getString("id"), o.getString("n"), o.optString("i"), o.optString("e", "mp4"), o.optString("r"), o.optString("u"), o.optString("g"))
 
 object Store {
     private lateinit var p: SharedPreferences
@@ -94,6 +94,9 @@ object Store {
     fun subLang(): String = p.getString("subLang", "es") ?: "es"
     fun setSubLang(v: String) { p.edit().putString("subLang", v).apply() }
     fun clearApiCache() { File(cacheDir, "api").deleteRecursively(); File(cacheDir, "m3u").deleteRecursively() }
+
+    fun onlinePosters(): Boolean = p.getBoolean("onlinePosters", true)
+    fun setOnlinePosters(v: Boolean) { p.edit().putBoolean("onlinePosters", v).apply() }
 
     fun resizeMode(): Int = p.getInt("resize", 0)
     fun setResizeMode(v: Int) { p.edit().putInt("resize", v).apply() }
