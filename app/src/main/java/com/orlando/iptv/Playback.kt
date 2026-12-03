@@ -70,6 +70,9 @@ object Playback {
     var wantPlay by mutableStateOf(true)
     var nextPrompt by mutableStateOf<NextDl?>(null)
     var curIndex = 0
+    /** Instante del último giro de pantalla: sirve para que girar el teléfono no se confunda con el gesto de minimizar. */
+    var lastRot = 0L
+    fun rotatedRecently(ms: Long = 900L) = android.os.SystemClock.uptimeMillis() - lastRot < ms
     var appCtx: Context? = null
     private var svcOn = false
     var chanList by mutableStateOf(false)
@@ -145,6 +148,23 @@ object Playback {
         if (current?.live == true) { Nav.backSec?.let { Nav.sec = it }; Nav.backSec = null }
         miniAnim = animate && current != null
         expanded = false; fs = false; chanList = false; minimizing = false; dragT = 0f
+    }
+
+    /**
+     * Salir de la pantalla completa (flecha atrás, gesto de deslizar hacia abajo o botón atrás).
+     * - Pantalla completa pedida con el botón: se quita el bloqueo horizontal y, si el teléfono sigue
+     *   en horizontal (giro automático), se minimiza a la ventana pequeña.
+     * - Pantalla completa solo por tener el teléfono en horizontal: no existe vista intermedia, se minimiza.
+     */
+    fun exitFullscreen(c: Context) {
+        val tv = isTv(c)
+        if (!fs) { if (!tv) collapse(true); return }
+        fs = false
+        if (tv) return
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            val land = c.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            if (expanded && !fs && land && current != null) collapse(true)
+        }, 700)
     }
 
     fun cycleResize() {

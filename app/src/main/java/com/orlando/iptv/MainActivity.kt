@@ -101,6 +101,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -171,6 +172,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) Playback.lastRot = android.os.SystemClock.uptimeMillis()
         Store.init(this)
         Playback.resize = Store.resizeMode()
         Coil.setImageLoader(
@@ -243,6 +245,12 @@ class MainActivity : ComponentActivity() {
         return false
     }
 
+    /** Girar el teléfono: se anota el momento para que no se confunda con el gesto de minimizar. */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        Playback.lastRot = android.os.SystemClock.uptimeMillis()
+    }
+
     override fun onUserLeaveHint() {
         if (Playback.current != null && Store.pipOnLeave() && Build.VERSION.SDK_INT >= 26 && !isTv(this)) {
             // si el manifest no declara supportsPictureInPicture esto lanzaba IllegalStateException y cerraba la app
@@ -304,6 +312,14 @@ fun App() {
     LaunchedEffect(Playback.fs) {
         act?.requestedOrientation = if (Playback.fs) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
+    LaunchedEffect(fsNow, BG) {
+        val w = act?.window
+        if (w != null) {
+            val c = if (fsNow) android.graphics.Color.BLACK else BG.toArgb()
+            w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(c))
+            runCatching { w.navigationBarColor = c; w.statusBarColor = c }
+        }
+    }
     LaunchedEffect(fsNow) {
         val w = act?.window
         if (w != null) {
@@ -328,7 +344,7 @@ fun App() {
     }
     BackHandler(enabled = Playback.chanList || Playback.fs || Playback.expanded || detail != null || multi) {
         if (Playback.chanList) Playback.chanList = false
-        else if (Playback.fs) Playback.fs = false
+        else if (Playback.fs) Playback.exitFullscreen(ctx)
         else if (Playback.expanded) Playback.collapse(true)
         else if (detail != null) detail = null
         else multi = false
@@ -1622,7 +1638,7 @@ fun FullscreenView() {
     val cur = Playback.current
     val live = cur != null && cur.live
     val out = Playback.minimizing
-    var entered by remember { mutableStateOf(false) }
+    var entered by remember { mutableStateOf(Playback.rotatedRecently(1500L)) }
     LaunchedEffect(Unit) { entered = true }
     // t: 0 = tamaño mini, 1 = pantalla completa
     val t by animateFloatAsState(if (entered && !out) 1f else 0f, tween(300), label = "fsAnim")

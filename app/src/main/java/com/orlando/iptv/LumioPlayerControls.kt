@@ -192,7 +192,7 @@ fun BoxScope.LumioFullscreenControls() {
                 var acc = 0f
                 var follow = false
                 detectVerticalDragGestures(
-                    onDragStart = { acc = 0f; follow = Playback.ctrl && !locked },
+                    onDragStart = { acc = 0f; follow = Playback.ctrl && !locked && !Playback.rotatedRecently() },
                     onDragEnd = {
                         val up = acc < -90f
                         val down = acc > 90f
@@ -203,9 +203,11 @@ fun BoxScope.LumioFullscreenControls() {
                             val from = Playback.dragT
                             if (from > 0.25f) scope.launch {
                                 animate(from, 1f, animationSpec = tween(180)) { v, _ -> Playback.dragT = v }
-                                // de pantalla completa a la pantalla normal del reproductor (no directo al popup)
-                                Playback.fs = false
-                                Playback.dragT = 0f
+                                // de pantalla completa a la vista pequeña (no se dispara si acaba de girar la pantalla)
+                                if (Playback.rotatedRecently()) { Playback.dragT = 0f } else {
+                                    Playback.dragT = 0f
+                                    Playback.exitFullscreen(ctx)
+                                }
                             } else {
                                 scope.launch { animate(from, 0f, animationSpec = tween(180)) { v, _ -> Playback.dragT = v } }
                                 if (up && live) Playback.zap(ctx, if (upNext) 1 else -1)
@@ -245,7 +247,7 @@ fun BoxScope.LumioFullscreenControls() {
 
             // ── arriba: atrás + acciones ──
             Row(Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                BackCircle(42.dp) { Playback.fs = false }
+                BackCircle(42.dp) { Playback.exitFullscreen(ctx) }
             }
             Row(
                 Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 12.dp),
@@ -268,7 +270,7 @@ fun BoxScope.LumioFullscreenControls() {
             }
 
             // ── título (izquierda, a media altura) ──
-            Column(Modifier.align(Alignment.CenterStart).padding(start = 32.dp, end = 120.dp, bottom = 150.dp)) {
+            Column(Modifier.align(Alignment.CenterStart).padding(start = 76.dp, end = 120.dp, bottom = 150.dp)) {
                 Text(title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(6.dp))
                 Text(subtitle, color = Color(0xFFE6E6E6), fontSize = 15.sp)
