@@ -193,6 +193,8 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) notif.launch(Manifest.permission.POST_NOTIFICATIONS)
         applyMonet(this)
         setContent { MaterialTheme(colorScheme = lumioScheme()) { App() } }
+        // quita la barra superior con el nombre de la app que añade el tema
+        actionBar?.hide()
     }
 
     /** Control remoto / teclas multimedia (Android TV, Bluetooth, auriculares). */
@@ -305,6 +307,7 @@ fun App() {
     LaunchedEffect(fsNow) {
         val w = act?.window
         if (w != null) {
+            act.actionBar?.hide()
             WindowCompat.setDecorFitsSystemWindows(w, !fsNow)
             val ctl = WindowCompat.getInsetsController(w, w.decorView)
             if (fsNow) {
@@ -1518,7 +1521,7 @@ fun PlayerSurface(modifier: Modifier, controller: Boolean = false, swipe: Boolea
                 1 -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                 2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 3 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                else -> if (vr > 0f && Math.abs(vr / sr - 1f) < 0.25f) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                else -> if (vr > 0f && Math.abs(vr / sr - 1f) < 0.3f) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
             }
         },
         modifier = modifier
@@ -1624,7 +1627,7 @@ fun FullscreenView() {
     // t: 0 = tamaño mini, 1 = pantalla completa
     val t by animateFloatAsState(if (entered && !out) 1f else 0f, tween(300), label = "fsAnim")
     LaunchedEffect(out) { if (out) { delay(310); Playback.collapse() } }
-    BoxWithConstraints(Modifier.fillMaxSize().background(BG)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val ratio = maxWidth.value / maxHeight.value.coerceAtLeast(1f)
         val tt = t * (1f - Playback.dragT)
         val f = 0.3f + 0.7f * tt
