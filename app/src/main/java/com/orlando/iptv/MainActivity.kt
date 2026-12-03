@@ -9,7 +9,6 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
-import android.view.GestureDetector
 import android.view.MotionEvent
 import android.media.AudioManager
 import android.provider.Settings
@@ -31,7 +30,6 @@ import androidx.compose.material.icons.rounded.Close as RiClose
 import androidx.compose.material.icons.rounded.Search as RiSearch
 import androidx.media3.common.C
 import androidx.media3.common.TrackSelectionOverride
-import android.view.View
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -46,7 +44,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import android.view.WindowManager
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.lazy.rememberLazyListState
 import android.widget.Toast
@@ -60,7 +57,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -127,17 +123,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 const val APP_NAME = "Lumio"
-// Colores del tema: en Android 12+ se llenan con Monet (colores del fondo de pantalla).
 var BG: Color by mutableStateOf(Color(0xFF000000))
 var CARD: Color by mutableStateOf(Color(0xFF121212))
-var BLUE: Color by mutableStateOf(Color(0xFFE50914))      // acento
-var ORANGE: Color by mutableStateOf(Color(0xFFE50914))    // acento
-var ONACC: Color by mutableStateOf(Color.White)           // texto sobre el acento
-var SURF: Color by mutableStateOf(Color(0xFF140707))      // chips / fondos de tarjetas
-var LINE: Color by mutableStateOf(Color(0xFF351215))      // bordes
-var SEL: Color by mutableStateOf(Color(0xFF2A1013))       // elemento seleccionado
-var PLAYBG: Color by mutableStateOf(Color(0xFF8E2A1F))    // botón play
+var BLUE: Color by mutableStateOf(Color(0xFFE50914))
+var ORANGE: Color by mutableStateOf(Color(0xFFE50914))
+var ONACC: Color by mutableStateOf(Color.White)
+var SURF: Color by mutableStateOf(Color(0xFF140707))
+var LINE: Color by mutableStateOf(Color(0xFF351215))
+var SEL: Color by mutableStateOf(Color(0xFF2A1013))
+var PLAYBG: Color by mutableStateOf(Color(0xFF8E2A1F))
 val GRAY = Color(0xFFCACACA)
+val LRed = Color(0xFFE50914)
+val LPlayBg = Color(0xFF8E2A1F)
 
 fun applyMonet(c: Context) {
     if (Build.VERSION.SDK_INT < 31) return
@@ -189,9 +186,15 @@ class MainActivity : ComponentActivity() {
         setContent { MaterialTheme(colorScheme = lumioScheme()) { App() } }
     }
 
+    // FIX PiP: no entrar si ya estamos dentro, y sin excepciones
     override fun onUserLeaveHint() {
-        if (Playback.current != null && Store.pipOnLeave() && Build.VERSION.SDK_INT >= 26) {
-            enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build())
+        val cur = Playback.current ?: return
+        if (Store.pipOnLeave() && Build.VERSION.SDK_INT >= 26 && !isInPictureInPictureMode) {
+            runCatching {
+                enterPictureInPictureMode(
+                    PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()
+                )
+            }
         }
     }
 
@@ -200,25 +203,52 @@ class MainActivity : ComponentActivity() {
         Playback.setVideoEnabled(true)
     }
 
+    // FIX PiP: NO liberar el player cuando estamos en PiP
     override fun onStop() {
         super.onStop()
-        if (isInPictureInPictureMode) {
-            Playback.stop()
-        } else if (Store.bgPlay()) {
-            Playback.setVideoEnabled(false)
-        } else {
-            Playback.exo?.playWhenReady = false
-        }
+        if (isInPictureInPictureMode) return
+        if (Store.bgPlay()) Playback.setVideoEnabled(false)
+        else Playback.exo?.playWhenReady = false
     }
 
+    // FIX rotación: no matar el player si solo cambia la configuración
     override fun onDestroy() {
-        if (isFinishing) Playback.stop()
+        if (isFinishing && !isChangingConfigurations) Playback.stop()
         super.onDestroy()
     }
 
+    // FIX PiP: marcar inPip y reactivar video al salir
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         AppState.inPip = isInPictureInPictureMode
+        Playback.inPip = isInPictureInPictureMode
+        if (!isInPictureInPictureMode) Playback.setVideoEnabled(true)
+    }
+
+    // NUEVO: control con mando de Android TV (D-pad)
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val e = Playback.exo
+        if (e != null && (Playback.expanded || Playback.fs)) {
+            when (event.keyCode) {
+                android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                android.view.KeyEvent.KEYCODE_ENTER,
+                android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    if (event.action == android.view.KeyEvent.ACTION_UP) e.playWhenReady = !e.playWhenReady
+                    return true
+                }
+                android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (event.action == android.view.KeyEvent.ACTION_UP)
+                        e.seekTo((e.currentPosition - 10_000).coerceAtLeast(0))
+                    return true
+                }
+                android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (event.action == android.view.KeyEvent.ACTION_UP)
+                        e.seekTo(e.currentPosition + 10_000)
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 }
 
@@ -234,7 +264,7 @@ fun App() {
     val act = ctx as? Activity
     val cfg = LocalConfiguration.current
     val tv = (cfg.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
-    val wide = tv || cfg.screenWidthDp >= 840
+    val wide = tv || cfg.screenWidthDp >= 840 || (cfg.screenWidthDp > cfg.screenHeightDp && cfg.screenWidthDp >= 600)
     val landscapePhone = !wide && cfg.screenWidthDp > cfg.screenHeightDp
     var src by remember { mutableStateOf(Store.loadSource()) }
     var detail by remember { mutableStateOf<Item?>(null) }
@@ -303,7 +333,6 @@ fun App() {
                 }
                 if (s != null && cur != null && !Playback.expanded && !Playback.miniAnim && !AppState.inPip && !fsNow && !multi) {
                     MiniPlayer {
-                        // al expandir un canal en vivo recordamos la sección actual para volver a ella al minimizar
                         if (cur.live && Nav.sec != Section.LIVE) Nav.backSec = Nav.sec
                         Playback.expanded = true
                     }
@@ -314,9 +343,7 @@ fun App() {
             }
         }
     }
-}
-
-@Composable
+}@Composable
 fun Login(onOk: (Source) -> Unit) {
     var m3u by remember { mutableStateOf(false) }
     var url by remember { mutableStateOf("") }
@@ -367,13 +394,31 @@ fun HomeDashboard(onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onNavigate: (S
     val history = Store.hist.toList().take(12)
     val favorites = Store.favs.toList().take(20)
     val recentItems = history.map { it.item }.distinctBy { it.kind to it.id }
+    val ctx = LocalContext.current
+    // "Ahora en vivo": canales con programa en curso
+    val nowLive by produceState<List<Pair<Item, Prog>>>(emptyList()) {
+        val src = Playback.src ?: return@produceState
+        val all = withContext(Dispatchers.IO) { runCatching { src.all(Kind.LIVE) }.getOrDefault(emptyList()) }.take(40)
+        val now = System.currentTimeMillis() / 1000
+        val out = mutableListOf<Pair<Item, Prog>>()
+        for (c in all) {
+            val epg = EpgCache.get(c.id) ?: withContext(Dispatchers.IO) {
+                runCatching { src.epg(c) }.getOrDefault(emptyList())
+            }.also { EpgCache.put(c.id, it) }
+            val pr = epg.firstOrNull { it.start <= now && it.stop > now } ?: continue
+            out += c to pr
+            if (out.size >= 12) break
+        }
+        value = out
+    }
     Column(Modifier.fillMaxSize().background(BG)) {
         LazyColumn(contentPadding = PaddingValues(bottom = 104.dp)) {
+            // Banner más pequeño (fix visual)
             item {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 20.dp)) {
-                    Text("LUMIO", color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
-                    Text("Inicio", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                    Text("Retoma lo que estabas viendo o explora tu biblioteca", color = GRAY, fontSize = 13.sp)
+                Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp)) {
+                    Text("LUMIO", color = ORANGE, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                    Text("Inicio", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    Text("Retoma lo que estabas viendo o explora tu biblioteca", color = GRAY, fontSize = 12.sp)
                 }
             }
             item {
@@ -381,6 +426,33 @@ fun HomeDashboard(onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onNavigate: (S
                     HomeShortcut("TV en vivo", "◉", Section.LIVE, onNavigate, Modifier.weight(1f))
                     HomeShortcut("Películas", "▣", Section.MOVIES, onNavigate, Modifier.weight(1f))
                     HomeShortcut("Series", "▤", Section.SERIES, onNavigate, Modifier.weight(1f))
+                }
+            }
+            // NUEVO: Ahora en vivo (tarjetas pequeñas)
+            if (nowLive.isNotEmpty()) item {
+                Text("AHORA EN VIVO", color = ORANGE, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp))
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(nowLive) { (ch, pr) ->
+                        Column(
+                            Modifier.width(140.dp).clip(RoundedCornerShape(12.dp)).background(CARD)
+                                .border(1.dp, LINE, RoundedCornerShape(12.dp)).focusBorder()
+                                .clickable {
+                                    val s = Playback.src ?: return@clickable
+                                    Playback.start(ctx, Play(listOf(s.url(ch)), listOf(ch.name), 0, ch, live = true))
+                                }.padding(8.dp)
+                        ) {
+                            AsyncImage(model = ch.img, contentDescription = null, contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(8.dp)).background(BG))
+                            Text(ch.name.uppercase(), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+                            Text(pr.title, color = GRAY, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val now = System.currentTimeMillis() / 1000
+                            LinearProgressIndicator(
+                                progress = { ((now - pr.start).toFloat() / (pr.stop - pr.start).coerceAtLeast(1)).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(2.dp).padding(top = 4.dp),
+                                color = ORANGE, trackColor = SEL
+                            )
+                        }
+                    }
                 }
             }
             if (history.isNotEmpty()) item {
@@ -411,8 +483,8 @@ fun HomeDashboard(onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onNavigate: (S
 
 @Composable
 private fun HomeShortcut(title: String, glyph: String, section: Section, onNavigate: (Section) -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier.clip(RoundedCornerShape(14.dp)).background(SURF).border(1.dp, LINE, RoundedCornerShape(14.dp)).clickable { onNavigate(section) }.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(glyph, color = Color.White, fontSize = 21.sp)
+    Column(modifier.clip(RoundedCornerShape(14.dp)).background(SURF).border(1.dp, LINE, RoundedCornerShape(14.dp)).clickable { onNavigate(section) }.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(glyph, color = Color.White, fontSize = 20.sp)
         Text(title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 5.dp), maxLines = 1)
     }
 }
@@ -605,7 +677,6 @@ fun SettingsScreen(onRefresh: () -> Unit, onLogout: () -> Unit) {
     var online by remember { mutableStateOf(Store.onlinePosters()) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("Ajustes", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-
         SettingHeader("Reproducción")
         Text("Tiempo de búfer: " + (if (buf == 0) "automático" else "$buf s"), color = Color.White)
         Slider(
@@ -633,7 +704,6 @@ fun SettingsScreen(onRefresh: () -> Unit, onLogout: () -> Unit) {
         SettingSwitch("Seguir reproduciendo en segundo plano", bg) { bg = it; Store.setBgPlay(it) }
         SettingSwitch("Imagen en imagen al salir de la app", pip) { pip = it; Store.setPipOnLeave(it) }
         SettingSwitch("Deslizar hacia arriba = siguiente canal", swUp) { swUp = it; Store.setSwipeUpNext(it) }
-
         SettingHeader("Descargas")
         SettingSwitch("Descargar el siguiente episodio automáticamente", auto) { auto = it; Store.setAutoDlNext(it) }
         SettingSwitch("Descargar solo con Wi-Fi", wifi) { wifi = it; Store.setWifiOnly(it); Dl.applyRequirements(ctx) }
@@ -641,7 +711,6 @@ fun SettingsScreen(onRefresh: () -> Unit, onLogout: () -> Unit) {
             Dl.removeAll(ctx)
             Toast.makeText(ctx, "Descargas borradas", Toast.LENGTH_SHORT).show()
         }) { Text("Borrar todas las descargas") }
-
         SettingHeader("Lista y contenido")
         Text("Actualizar la lista automáticamente", color = Color.White)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -659,9 +728,7 @@ fun SettingsScreen(onRefresh: () -> Unit, onLogout: () -> Unit) {
             Store.unhide("")
             Toast.makeText(ctx, "Categorías restauradas", Toast.LENGTH_SHORT).show()
         }) { Text("Mostrar categorías ocultas") }
-
         SettingSwitch("Buscar carátulas en línea si faltan o se repiten", online) { online = it; Store.setOnlinePosters(it) }
-
         SettingHeader("Cuenta")
         Button(onClick = onLogout) { Text("Cerrar sesión") }
         Spacer(Modifier.height(16.dp))
@@ -720,7 +787,6 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
     BackHandler(enabled = s != null) { if (Playback.fs) Playback.fs = false else { Playback.collapse(true); Nav.guide = false } }
     val sh = shown
     fun play(c: Item) = Playback.start(ctx, Play(listOf(src.url(c)), listOf(c.name), 0, c, live = true))
-    // encabezado que se oculta al bajar por la lista y reaparece al subir
     var headerVisible by remember { mutableStateOf(true) }
     val lsState = Nav.listState("LIVE")
     val atTop by remember { derivedStateOf { lsState.firstVisibleItemIndex == 0 && lsState.firstVisibleItemScrollOffset == 0 } }
@@ -934,9 +1000,7 @@ fun ChipBar(names: List<String>, selIndex: Int, onPick: (Int) -> Unit) {
             )
         }
     }
-}
-
-@Composable
+}@Composable
 fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onSearch: () -> Unit) {
     val ctx = LocalContext.current
     val cfg = LocalConfiguration.current
@@ -963,7 +1027,6 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
     val favs = Store.favs.filter { it.kind == kind }
     val cols = if (LocalWide.current) 6 else 3
     val gw = ((cfg.screenWidthDp - 32 - 10 * (cols - 1)) / cols).dp
-    // encabezado que se oculta al bajar y reaparece al subir
     val shelfState = Nav.listState("${kind.name}|${chosen?.id ?: ""}")
     var headerOn by remember { mutableStateOf(true) }
     val atTop by remember(shelfState) { derivedStateOf { shelfState.firstVisibleItemIndex == 0 && shelfState.firstVisibleItemScrollOffset == 0 } }
@@ -1277,7 +1340,7 @@ fun Downloads(onPlay: (Play) -> Unit) {
     }
     val dlState = Nav.listState("DOWNLOADS")
     var headerOn by remember { mutableStateOf(true) }
-    val atTop by remember(dlState) { derivedStateOf { dlState.firstVisibleItemIndex == 0 && dlState.firstVisibleItemScrollOffset == 0 } }
+    val atTop by remember { derivedStateOf { dlState.firstVisibleItemIndex == 0 && dlState.firstVisibleItemScrollOffset == 0 } }
     val dlConn = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -1407,13 +1470,21 @@ fun Tile(url: String, name: String, active: Boolean, onClick: () -> Unit, onRemo
     }
 }
 
-
 @Composable
 fun PlayerSurface(modifier: Modifier, controller: Boolean = false, swipe: Boolean = false, fullscreen: Boolean = false, screenRatio: Float = 0f) {
     val ctx = LocalContext.current
     val e = Playback.exo ?: Playback.player(ctx)
     AndroidView(
-        factory = { c -> PlayerView(c).apply { player = e; useController = false; keepScreenOn = true } },
+        factory = { c ->
+            PlayerView(c).apply {
+                player = e
+                useController = false
+                keepScreenOn = true
+                isFocusable = true
+                isFocusableInTouchMode = true
+                requestFocus()
+            }
+        },
         update = {
             it.useController = false
             it.player = e
@@ -1522,7 +1593,6 @@ fun FullscreenView() {
     val out = Playback.minimizing
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
-    // t: 0 = tamaño mini, 1 = pantalla completa
     val t by animateFloatAsState(if (entered && !out) 1f else 0f, tween(300), label = "fsAnim")
     LaunchedEffect(out) { if (out) { delay(310); Playback.collapse() } }
     BoxWithConstraints(Modifier.fillMaxSize().background(BG)) {
@@ -1619,7 +1689,6 @@ fun CtlChip(label: String, onClick: () -> Unit) {
 
 @Composable
 fun VBar(frac: Float, modifier: Modifier, width: Dp = 44.dp, icon: (@Composable () -> Unit)? = null, onChange: (Float) -> Unit) {
-    // estilo iPhone: pastilla ancha y redondeada, relleno blanco desde abajo y el icono dentro
     Box(
         modifier.width(width).clip(RoundedCornerShape(16.dp)).background(Color(0x66FFFFFF))
             .pointerInput(Unit) { detectTapGestures { o -> onChange(1f - (o.y / size.height).coerceIn(0f, 1f)) } }
@@ -1651,7 +1720,6 @@ fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: (
         while (Playback.ctrl) { vol = am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol; delay(500) }
     }
 
-    // capa de gestos: toque = mostrar/ocultar controles; deslizar arriba/abajo
     Box(
         Modifier.matchParentSize()
             .pointerInput(Unit) { detectTapGestures(onTap = { Playback.ctrl = !Playback.ctrl; Playback.tick++ }) }
@@ -1687,12 +1755,10 @@ fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: (
                 CircBtn(Icons.Rounded.RiCc, "Subtítulos", 34.dp) { showTracks = true }
                 if (onClose != null) { Spacer(Modifier.width(6.dp)); CircBtn(Icons.Rounded.RiClose, "Cerrar", 34.dp) { onClose() } }
             }
-            // brillo (izquierda)
             Column(Modifier.align(Alignment.CenterStart).padding(start = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 VBar(bright, Modifier.height(if (full) 110.dp else 72.dp), width = if (full) 44.dp else 36.dp,
                     icon = { LineIcon(Ic.SUN, Color(0xFF2C2C2E), 18.dp) }) { Playback.bright = it.coerceIn(0.02f, 1f); Playback.tick++ }
             }
-            // volumen (derecha)
             Column(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 VBar(vol, Modifier.height(if (full) 110.dp else 72.dp), width = if (full) 44.dp else 36.dp,
                     icon = { LineIcon(Ic.VOL, Color(0xFF2C2C2E), 18.dp) }) {
@@ -1701,20 +1767,18 @@ fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: (
                     Playback.tick++
                 }
             }
-            // controles centrales (mismo estilo que pantalla completa)
-            Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                CircBtn(Icons.Rounded.RiPrev, "Anterior", 34.dp, ring = LRed) { miniSkip(ctx, -1) }
-                if (!live) CircBtn(Icons.Rounded.RiBack10, "Retroceder", 32.dp) { e?.seekTo((e.currentPosition - 10_000L).coerceAtLeast(0L)) }
+            Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                CircBtn(Icons.Rounded.RiPrev, "Anterior", 44.dp, ring = LRed) { miniSkip(ctx, -1) }
+                if (!live) CircBtn(Icons.Rounded.RiBack10, "Retroceder", 40.dp) { e?.seekTo((e.currentPosition - 10_000L).coerceAtLeast(0L)) }
                 CircBtn(
-                    if (Playback.wantPlay) Icons.Rounded.RiPause else Icons.Rounded.RiPlay, "Reproducir o pausar", 50.dp,
+                    if (Playback.wantPlay) Icons.Rounded.RiPause else Icons.Rounded.RiPlay, "Reproducir o pausar", 60.dp,
                     ring = Color.Transparent, bg = LPlayBg
                 ) { e?.let { it.playWhenReady = !it.playWhenReady } }
-                if (!live) CircBtn(Icons.Rounded.RiFwd10, "Adelantar", 32.dp) {
+                if (!live) CircBtn(Icons.Rounded.RiFwd10, "Adelantar", 40.dp) {
                     e?.let { pl -> val t = pl.currentPosition + 10_000L; pl.seekTo(if (pl.duration > 0) t.coerceAtMost(pl.duration) else t) }
                 }
-                CircBtn(Icons.Rounded.RiNext, "Siguiente", 34.dp, ring = LRed) { miniSkip(ctx, 1) }
+                CircBtn(Icons.Rounded.RiNext, "Siguiente", 44.dp, ring = LRed) { miniSkip(ctx, 1) }
             }
-            // barra de progreso (películas y episodios)
             if (!live && e != null) {
                 var pos by remember { mutableStateOf(0L) }
                 var dur by remember { mutableStateOf(0L) }
@@ -1725,7 +1789,10 @@ fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: (
                         delay(500)
                     }
                 }
-                Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 12.dp, end = 52.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.align(Alignment.BottomCenter).widthIn(max = 560.dp).fillMaxWidth().padding(start = 16.dp, end = 52.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(fmtTime(pos), color = Color.White, fontSize = 11.sp)
                     Slider(
                         value = if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f,
@@ -1834,7 +1901,6 @@ fun MiniBtn(label: String, big: Boolean = false, onClick: () -> Unit) {
     }
 }
 
-/** Animación tipo YouTube: el video se encoge desde arriba hasta la ventana flotante sin salir de la sección. */
 @Composable
 fun MinimizeOverlay(onDone: () -> Unit) {
     val cfg = LocalConfiguration.current
@@ -1896,7 +1962,6 @@ fun MiniPlayer(onExpand: () -> Unit) {
         AnimatedVisibility(
             visibleState = vis,
             modifier = Modifier.offset { IntOffset(px.roundToInt(), py.roundToInt()) }.pointerInput(sw, sh, maxW) {
-                // un dedo = mover, dos dedos = agrandar o achicar
                 detectTransformGestures { _, pan, zoom, _ ->
                     val nw = (wDp * zoom).coerceIn(minW, maxW)
                     val nmw = nw * d
@@ -1955,7 +2020,6 @@ fun GenericExpanded() {
     }
 }
 
-
 @Composable
 fun GlassButton(text: String, modifier: Modifier = Modifier, compact: Boolean = false, onClick: () -> Unit) {
     val shape = RoundedCornerShape(if (compact) 20.dp else 26.dp)
@@ -1997,8 +2061,6 @@ fun VolumePill(modifier: Modifier) {
     }
 }
 
-
-/** Si el proveedor no trae carátula, o repite la misma imagen en varios títulos, la busca en línea. */
 @Composable
 fun rememberImg(media: Item): String {
     val bad = media.kind != Kind.LIVE && Store.onlinePosters() && (media.img.isBlank() || ImgFix.isPlaceholder(media.img))
