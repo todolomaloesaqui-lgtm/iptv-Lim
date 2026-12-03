@@ -56,8 +56,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-val LRed = Color(0xFFE50914)
-val LPlayBg = Color(0xFF8E2A1F)
+val LRed: Color get() = BLUE
+val LPlayBg: Color get() = PLAYBG
 val LRing = Color(0x66FFFFFF)
 
 /** Botón circular del reproductor: aro, destello suave rojo al pulsar y leve reducción. */
@@ -69,7 +69,7 @@ fun CircBtn(
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val sc by animateFloatAsState(if (pressed) 0.92f else 1f, label = "cb")
-    val glow = if (pressed && enabled) Color(0x55E50914) else Color.Transparent
+    val glow = if (pressed && enabled) LRed.copy(alpha = 0.33f) else Color.Transparent
     Box(
         Modifier.size(size).scale(sc).clip(CircleShape).background(bg).background(glow)
             .border(if (ring == LRed) 2.dp else 1.5.dp, if (enabled) ring else Color(0x22FFFFFF), CircleShape)
@@ -199,7 +199,9 @@ fun BoxScope.LumioFullscreenControls() {
                             val from = Playback.dragT
                             if (from > 0.25f) scope.launch {
                                 animate(from, 1f, animationSpec = tween(180)) { v, _ -> Playback.dragT = v }
-                                Playback.collapse()
+                                // de pantalla completa a la pantalla normal del reproductor (no directo al popup)
+                                Playback.fs = false
+                                Playback.dragT = 0f
                             } else {
                                 scope.launch { animate(from, 0f, animationSpec = tween(180)) { v, _ -> Playback.dragT = v } }
                                 if (up && live) Playback.zap(ctx, if (upNext) 1 else -1)
@@ -274,23 +276,21 @@ fun BoxScope.LumioFullscreenControls() {
 
             // ── brillo (izq.) y volumen (der.) ──
             Column(Modifier.align(Alignment.CenterStart).padding(start = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Rounded.BrightnessMedium, "Brillo", tint = Color.White, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.height(8.dp))
-                VBar(bright, Modifier.height(110.dp)) { Playback.bright = it.coerceIn(0.02f, 1f); Playback.tick++ }
-                Spacer(Modifier.height(6.dp))
+                VBar(bright, Modifier.height(100.dp), icon = { Icon(Icons.Rounded.BrightnessMedium, "Brillo", tint = Color(0xFF2C2C2E), modifier = Modifier.size(20.dp)) }) {
+                    Playback.bright = it.coerceIn(0.02f, 1f); Playback.tick++
+                }
+                Spacer(Modifier.height(5.dp))
                 if (Playback.bright < 0f) Text("AUTO", color = LRed, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 else Text("${(bright * 100).roundToInt()}%", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.clickable { Playback.bright = -1f; Playback.tick++ })
             }
             Column(Modifier.align(Alignment.CenterEnd).padding(end = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Rounded.VolumeUp, "Volumen", tint = Color.White, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.height(8.dp))
-                VBar(vol, Modifier.height(110.dp)) {
+                VBar(vol, Modifier.height(100.dp), icon = { Icon(Icons.Rounded.VolumeUp, "Volumen", tint = Color(0xFF2C2C2E), modifier = Modifier.size(20.dp)) }) {
                     vol = it
                     am.setStreamVolume(AudioManager.STREAM_MUSIC, (it * maxVol).roundToInt(), 0)
                     Playback.tick++
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(5.dp))
                 Text("${(vol * 100).roundToInt()}%", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
             }
 
@@ -368,9 +368,9 @@ fun BoxScope.LumioFullscreenControls() {
                             .clickable(enabled = timeshift) { Playback.tick++; e?.seekToDefaultPosition() }.padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.Sensors, null, tint = if (timeshift) LRed else Color(0x66E50914), modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Sensors, null, tint = if (timeshift) LRed else LRed.copy(alpha = 0.4f), modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Ir al directo", color = if (timeshift) LRed else Color(0x66E50914), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Ir al directo", color = if (timeshift) LRed else LRed.copy(alpha = 0.4f), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

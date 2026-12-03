@@ -5,29 +5,29 @@ import android.content.Intent
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
-/** Mantiene la reproducción (y la notificación con controles) al cambiar de app. */
+/**
+ * Servicio de reproducción en segundo plano.
+ * Publica una MediaSession: así Android muestra el reproductor multimedia
+ * (notificación + pantalla de bloqueo + panel de medios) con play/pausa/siguiente.
+ */
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
 
-    override fun onCreate() {
-        super.onCreate()
-        val p = Playback.exo
-        if (p == null) {
-            stopSelf()
-            return
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        val player = Playback.exo ?: return session
+        if (session == null) {
+            val open = PendingIntent.getActivity(
+                this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            session = MediaSession.Builder(this, player).setSessionActivity(open).build()
         }
-        val pi = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        session = MediaSession.Builder(this, p).setSessionActivity(pi).build()
+        return session
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
-
     override fun onTaskRemoved(rootIntent: Intent?) {
-        Playback.stop()
-        stopSelf()
+        // Si no está sonando nada, cierra el servicio al quitar la app de recientes.
+        if (Playback.exo?.playWhenReady != true) stopSelf()
     }
 
     override fun onDestroy() {

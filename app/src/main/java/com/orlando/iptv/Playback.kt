@@ -60,6 +60,7 @@ object Playback {
     var plot by mutableStateOf("")
     var minimizing by mutableStateOf(false)
     var miniAnim by mutableStateOf(false)   // animación de encogerse hacia la ventana flotante
+    var miniFromAnim = false   // la ventana flotante viene de la animación de minimizar: sin entrada ni controles al final
     var dragT by mutableStateOf(0f)   // 0 = pantalla completa, 1 = mini (arrastre tipo YouTube)
     var banner by mutableStateOf("")
     var resize by mutableStateOf(0)
@@ -175,7 +176,7 @@ object Playback {
 
     private fun startSvc(c: Context) {
         if (!svcOn) {
-            try { c.startService(Intent(c, PlaybackService::class.java)); svcOn = true } catch (e: Exception) { }
+            try { ContextCompat.startForegroundService(c, Intent(c, PlaybackService::class.java)); svcOn = true } catch (e: Exception) { }
         }
     }
 
