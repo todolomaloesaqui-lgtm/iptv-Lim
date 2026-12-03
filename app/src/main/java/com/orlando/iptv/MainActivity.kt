@@ -1467,10 +1467,11 @@ fun FullscreenView() {
     LaunchedEffect(out) { if (out) { delay(310); Playback.collapse() } }
     BoxWithConstraints(Modifier.fillMaxSize().background(BG)) {
         val ratio = maxWidth.value / maxHeight.value.coerceAtLeast(1f)
-        val f = 0.3f + 0.7f * t
+        val tt = t * (1f - Playback.dragT)
+        val f = 0.3f + 0.7f * tt
         Box(
             Modifier.align(Alignment.BottomEnd).fillMaxWidth(f).fillMaxHeight(f)
-                .clip(RoundedCornerShape((16f * (1f - t)).dp)).background(Color.Black)
+                .clip(RoundedCornerShape((16f * (1f - tt)).dp)).background(Color.Black)
         ) {
             PlayerSurface(Modifier.fillMaxSize(), fullscreen = true, screenRatio = ratio)
             LumioFullscreenControls()

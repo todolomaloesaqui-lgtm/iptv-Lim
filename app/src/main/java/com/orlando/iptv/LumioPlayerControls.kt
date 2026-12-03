@@ -13,6 +13,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.draw.scale
@@ -51,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 val LRed = Color(0xFFE50914)
@@ -122,6 +125,7 @@ private fun InfoChip(text: String, accent: Boolean = false) {
 @Composable
 fun BoxScope.LumioFullscreenControls() {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val cur = Playback.current
     val live = cur?.live == true
     val e = Playback.exo
@@ -182,25 +186,46 @@ fun BoxScope.LumioFullscreenControls() {
             .pointerInput(Unit) { detectTapGestures(onTap = { Playback.ctrl = !Playback.ctrl; Playback.tick++ }) }
             .pointerInput(live, locked) {
                 var acc = 0f
+                var follow = false
                 detectVerticalDragGestures(
+                    onDragStart = { acc = 0f; follow = Playback.ctrl && !locked },
                     onDragEnd = {
                         val up = acc < -90f
                         val down = acc > 90f
                         acc = 0f
-                        if (down && Playback.ctrl && !locked) {
-                            Playback.minimize()
+                        val upNext = Store.swipeUpNext()
+                        if (follow) {
+                            follow = false
+                            val from = Playback.dragT
+                            if (from > 0.25f) scope.launch {
+                                animate(from, 1f, animationSpec = tween(180)) { v, _ -> Playback.dragT = v }
+                                Playback.collapse()
+                            } else {
+                                scope.launch { animate(from, 0f, animationSpec = tween(180)) { v, _ -> Playback.dragT = v } }
+                                if (up && live) Playback.zap(ctx, if (upNext) 1 else -1)
+                            }
                         } else if (!locked && live) {
-                            val upNext = Store.swipeUpNext()
                             if (up) Playback.zap(ctx, if (upNext) 1 else -1) else if (down) Playback.zap(ctx, if (upNext) -1 else 1)
                         }
                     },
-                    onDragCancel = { acc = 0f }
-                ) { _, dy -> acc += dy }
+                    onDragCancel = {
+                        acc = 0f
+                        if (follow) {
+                            follow = false
+                            val from = Playback.dragT
+                            scope.launch { animate(from, 0f, animationSpec = tween(180)) { v, _ -> Playback.dragT = v } }
+                        }
+                    }
+                ) { _, dy ->
+                    acc += dy
+                    // el video sigue al dedo: se encoge hacia la esquina inferior derecha
+                    if (follow) Playback.dragT = (acc / (size.height * 0.55f)).coerceIn(0f, 1f)
+                }
             }
     )
     if (Playback.buffering) CircularProgressIndicator(Modifier.align(Alignment.Center).size(44.dp), color = Color.White, strokeWidth = 3.dp)
 
-    AnimatedVisibility(visible = Playback.ctrl, modifier = Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
+    AnimatedVisibility(visible = Playback.ctrl && Playback.dragT < 0.02f, modifier = Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(listOf(Color(0x99000000), Color(0x44000000), Color(0xCC000000)))

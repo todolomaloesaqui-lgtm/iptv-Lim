@@ -58,6 +58,7 @@ object Playback {
     var note by mutableStateOf("")
     var plot by mutableStateOf("")
     var minimizing by mutableStateOf(false)
+    var dragT by mutableStateOf(0f)   // 0 = pantalla completa, 1 = mini (arrastre tipo YouTube)
     var banner by mutableStateOf("")
     var resize by mutableStateOf(0)
     var ctrl by mutableStateOf(true)
@@ -114,7 +115,7 @@ object Playback {
 
     fun start(c: Context, p: Play, expand: Boolean = true) {
         saveHist()
-        minimizing = false
+        minimizing = false; dragT = 0f
         val e = player(c)
         note = ""
         e.setMediaItems(
@@ -134,7 +135,7 @@ object Playback {
 
     fun minimize() { ctrl = false; minimizing = true }
 
-    fun collapse() { expanded = false; fs = false; chanList = false; minimizing = false }
+    fun collapse() { expanded = false; fs = false; chanList = false; minimizing = false; dragT = 0f }
 
     fun cycleResize() {
         resize = (resize + 1) % 4
@@ -225,6 +226,6 @@ object Playback {
         exo?.release(); exo = null
         appCtx?.let { it.stopService(Intent(it, PlaybackService::class.java)) }
         svcOn = false
-        current = null; plot = ""; minimizing = false; expanded = false; fs = false; chanList = false; playing = false; note = ""; banner = ""; nextPrompt = null; bright = -1f; buffering = false
+        current = null; plot = ""; minimizing = false; dragT = 0f; expanded = false; fs = false; chanList = false; playing = false; note = ""; banner = ""; nextPrompt = null; bright = -1f; buffering = false
     }
 }
