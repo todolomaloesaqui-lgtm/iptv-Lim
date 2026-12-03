@@ -35,15 +35,13 @@ object Nav {
     var liveAz by mutableStateOf(false)
     var guide by mutableStateOf(false)
     var navExpanded by mutableStateOf(true)
-    var retry by mutableStateOf(0)
-    var backSec: Section? = null   // sección a la que volver al minimizar un canal en vivo
     var miniPos: androidx.compose.ui.geometry.Offset? = null
     var miniW: Float? = null
     val shelfCats = mutableStateMapOf<String, String>()
     private val states = HashMap<String, LazyListState>()
     fun listState(k: String): LazyListState = states.getOrPut(k) { LazyListState() }
     fun reset() {
-        sec = Section.LIVE; searching = false; searchQ = ""; liveCat = null; liveQuery = ""; liveSearch = false; liveAz = false; guide = false; navExpanded = true; shelfCats.clear(); miniPos = null; miniW = null; backSec = null
+        sec = Section.LIVE; searching = false; searchQ = ""; liveCat = null; liveQuery = ""; liveSearch = false; liveAz = false; guide = false; navExpanded = true; shelfCats.clear(); miniPos = null; miniW = null
         states.clear()
     }
 }
@@ -59,8 +57,6 @@ object Playback {
     var note by mutableStateOf("")
     var plot by mutableStateOf("")
     var minimizing by mutableStateOf(false)
-    var miniAnim by mutableStateOf(false)   // animación de encogerse hacia la ventana flotante
-    var dragT by mutableStateOf(0f)   // 0 = pantalla completa, 1 = mini (arrastre tipo YouTube)
     var banner by mutableStateOf("")
     var resize by mutableStateOf(0)
     var ctrl by mutableStateOf(true)
@@ -70,9 +66,6 @@ object Playback {
     var wantPlay by mutableStateOf(true)
     var nextPrompt by mutableStateOf<NextDl?>(null)
     var curIndex = 0
-    /** Instante del último giro de pantalla: sirve para que girar el teléfono no se confunda con el gesto de minimizar. */
-    var lastRot = 0L
-    fun rotatedRecently(ms: Long = 900L) = android.os.SystemClock.uptimeMillis() - lastRot < ms
     var appCtx: Context? = null
     private var svcOn = false
     var chanList by mutableStateOf(false)
@@ -120,7 +113,7 @@ object Playback {
 
     fun start(c: Context, p: Play, expand: Boolean = true) {
         saveHist()
-        minimizing = false; dragT = 0f
+        minimizing = false
         val e = player(c)
         note = ""
         e.setMediaItems(
@@ -133,39 +126,14 @@ object Playback {
         appCtx = c.applicationContext
         curIndex = p.index
         current = p
-        if (expand) {
-            if (p.live && Nav.sec != Section.LIVE) Nav.backSec = Nav.sec
-            expanded = true
-        }
+        if (expand) expanded = true
         startSvc(c.applicationContext)
         checkNext()
     }
 
     fun minimize() { ctrl = false; minimizing = true }
 
-    /** Minimiza a la ventana flotante y regresa a la sección donde estabas. */
-    fun collapse(animate: Boolean = false) {
-        if (current?.live == true) { Nav.backSec?.let { Nav.sec = it }; Nav.backSec = null }
-        miniAnim = animate && current != null
-        expanded = false; fs = false; chanList = false; minimizing = false; dragT = 0f
-    }
-
-    /**
-     * Salir de la pantalla completa (flecha atrás, gesto de deslizar hacia abajo o botón atrás).
-     * - Pantalla completa pedida con el botón: se quita el bloqueo horizontal y, si el teléfono sigue
-     *   en horizontal (giro automático), se minimiza a la ventana pequeña.
-     * - Pantalla completa solo por tener el teléfono en horizontal: no existe vista intermedia, se minimiza.
-     */
-    fun exitFullscreen(c: Context) {
-        val tv = isTv(c)
-        if (!fs) { if (!tv) collapse(true); return }
-        fs = false
-        if (tv) return
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            val land = c.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-            if (expanded && !fs && land && current != null) collapse(true)
-        }, 700)
-    }
+    fun collapse() { expanded = false; fs = false; chanList = false; minimizing = false }
 
     fun cycleResize() {
         resize = (resize + 1) % 4
@@ -195,7 +163,7 @@ object Playback {
 
     private fun startSvc(c: Context) {
         if (!svcOn) {
-            try { ContextCompat.startForegroundService(c, Intent(c, PlaybackService::class.java)); svcOn = true } catch (e: Exception) { }
+            try { c.startService(Intent(c, PlaybackService::class.java)); svcOn = true } catch (e: Exception) { }
         }
     }
 
@@ -256,7 +224,6 @@ object Playback {
         exo?.release(); exo = null
         appCtx?.let { it.stopService(Intent(it, PlaybackService::class.java)) }
         svcOn = false
-        Nav.backSec = null; miniAnim = false
-        current = null; plot = ""; minimizing = false; dragT = 0f; expanded = false; fs = false; chanList = false; playing = false; note = ""; banner = ""; nextPrompt = null; bright = -1f; buffering = false
+        current = null; plot = ""; minimizing = false; expanded = false; fs = false; chanList = false; playing = false; note = ""; banner = ""; nextPrompt = null; bright = -1f; buffering = false
     }
 }

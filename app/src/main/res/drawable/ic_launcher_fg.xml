@@ -1,8 +1,8 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <!-- Letras LM en rojo LUMIO, dentro de la zona segura -->
+    <!-- Triángulo de play rojo LUMIO con esquinas redondeadas, dentro de la zona segura -->
     <path android:fillColor="#E50914"
-        android:pathData="M27,36 L35,36 L35,64 L47,64 L47,72 L27,72 Z" />
-    <path android:fillColor="#E50914"
-        android:pathData="M52,72 L52,36 L59,36 L67,55 L75,36 L82,36 L82,72 L75,72 L75,50 L69.5,64 L64.5,64 L59,50 L59,72 Z" />
+        android:pathData="M42,32 L42,76 Q42,80 45.6,78 L78,56 Q81,54 78,52 L45.6,30 Q42,28 42,32 Z" />
+    <path android:fillColor="#33FFFFFF"
+        android:pathData="M42,32 L42,54 L66,54 L45.6,30 Q42,28 42,32 Z" />
 </vector>

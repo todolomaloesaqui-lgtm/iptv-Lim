@@ -8,7 +8,7 @@ import java.io.File
 import java.net.URLEncoder
 
 enum class Kind { MOVIE, SERIES, LIVE }
-data class Item(val kind: Kind, val id: String, val name: String, val img: String, val ext: String = "mp4", val rating: String = "", val url: String = "", val epg: String = "")
+data class Item(val kind: Kind, val id: String, val name: String, val img: String, val ext: String = "mp4", val rating: String = "", val url: String = "")
 data class Category(val id: String, val name: String)
 data class Episode(val id: String, val title: String, val ext: String, val season: Int, val num: Int, val img: String = "", val duration: String = "")
 data class Detail(
@@ -94,12 +94,6 @@ class Xtream(raw: String, val user: String, val pass: String) : Source {
     }
 
     private fun fetchItems(kind: Kind, cat: String): List<Item> {
-        val r = fetchItemsRaw(kind, cat)
-        if (kind != Kind.LIVE) ImgFix.note(r.map { it.img })
-        return r
-    }
-
-    private fun fetchItemsRaw(kind: Kind, cat: String): List<Item> {
         val action = when (kind) { Kind.MOVIE -> "get_vod_streams"; Kind.SERIES -> "get_series"; Kind.LIVE -> "get_live_streams" }
         val a = JSONArray(if (cat.isEmpty()) cached(action) else cached(action, "category_id" to cat))
         return (0 until a.length()).map {
@@ -107,7 +101,7 @@ class Xtream(raw: String, val user: String, val pass: String) : Source {
             when (kind) {
                 Kind.MOVIE -> Item(kind, o.optString("stream_id"), o.optString("name"), o.optString("stream_icon"), o.optString("container_extension", "mp4"), o.optString("rating"))
                 Kind.SERIES -> Item(kind, o.optString("series_id"), o.optString("name"), o.optString("cover"), "mp4", o.optString("rating"))
-                Kind.LIVE -> Item(kind, o.optString("stream_id"), o.optString("name"), o.optString("stream_icon"), epg = o.optString("epg_channel_id"))
+                Kind.LIVE -> Item(kind, o.optString("stream_id"), o.optString("name"), o.optString("stream_icon"))
             }
         }
     }
@@ -187,22 +181,14 @@ class Xtream(raw: String, val user: String, val pass: String) : Source {
 
     private fun dec(s: String) = runCatching { String(android.util.Base64.decode(s, android.util.Base64.DEFAULT)) }.getOrDefault(s)
 
-    private fun shortEpg(item: Item): List<Prog> {
+    override fun epg(item: Item): List<Prog> {
+        if (item.kind != Kind.LIVE) return emptyList()
         val arr = JSONObject(get("get_short_epg", "stream_id" to item.id, "limit" to "8")).optJSONArray("epg_listings") ?: return emptyList()
         val now = System.currentTimeMillis() / 1000
         return (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
             Prog(dec(o.optString("title")), o.optString("start_timestamp").toLongOrNull() ?: 0L, o.optString("stop_timestamp").toLongOrNull() ?: 0L)
         }.filter { it.stop == 0L || it.stop > now }
-    }
-
-    /** Guía corta del servidor; si viene vacía o falla, usa la guía completa (xmltv.php). */
-    override fun epg(item: Item): List<Prog> {
-        if (item.kind != Kind.LIVE) return emptyList()
-        val s = try { shortEpg(item) } catch (e: Exception) { emptyList() }
-        if (s.isNotEmpty()) return s
-        if (item.epg.isBlank()) return emptyList()
-        return Xmltv.forChannel("$base/xmltv.php?username=${enc(user)}&password=${enc(pass)}", item.epg)
     }
 }
 
@@ -216,7 +202,6 @@ class M3u(raw: String) : Source {
     private val flat = ArrayList<Pair<String, Item>>()
     private val series = LinkedHashMap<String, SeriesData>()
     private val urls = HashMap<String, String>()
-    private var epgUrl: String = ""
 
     private fun download(f: File) {
         val c = URL(listUrl).openConnection() as HttpURLConnection
@@ -247,17 +232,13 @@ class M3u(raw: String) : Source {
         val vod = Regex("\\.(mp4|mkv|avi)(\\?.*)?$", RegexOption.IGNORE_CASE)
         val ep = Regex("^(.*?)[\\s._-]*(?:[Ss](\\d{1,2})[\\s._-]*[Ee](\\d{1,3})|(\\d{1,2})[xX](\\d{1,3}))\\b[\\s._:-]*(.*)$")
         flat.clear(); series.clear(); urls.clear()
-        var name = ""; var logo = ""; var group = "Sin categoría"; var tvgId = ""
+        var name = ""; var logo = ""; var group = "Sin categoría"
         f.bufferedReader().useLines { lines ->
             for (raw2 in lines) {
                 val l = raw2.trim()
-                if (l.startsWith("#EXTM3U")) {
-                    val h = attr.findAll(l).associate { it.groupValues[1].lowercase() to it.groupValues[2] }
-                    epgUrl = h["url-tvg"] ?: h["x-tvg-url"] ?: ""
-                } else if (l.startsWith("#EXTINF")) {
+                if (l.startsWith("#EXTINF")) {
                     val m = attr.findAll(l).associate { it.groupValues[1].lowercase() to it.groupValues[2] }
                     logo = m["tvg-logo"] ?: ""
-                    tvgId = m["tvg-id"] ?: ""
                     group = (m["group-title"] ?: "").ifBlank { "Sin categoría" }
                     name = l.substringAfterLast(',').trim().ifBlank { m["tvg-name"] ?: "Canal" }
                 } else if (l.isNotEmpty() && !l.startsWith("#")) {
@@ -275,9 +256,9 @@ class M3u(raw: String) : Source {
                         sd.eps += Episode(id, rest.ifBlank { "Episodio $en" }, ext, sn, en)
                     } else {
                         val kind = if ("/movie/" in l || "/series/" in l || vod.containsMatchIn(l)) Kind.MOVIE else Kind.LIVE
-                        flat += group to Item(kind, flat.size.toString(), name.ifBlank { "Canal" }, logo, ext, "", l, tvgId)
+                        flat += group to Item(kind, flat.size.toString(), name.ifBlank { "Canal" }, logo, ext, "", l)
                     }
-                    name = ""; logo = ""; tvgId = ""
+                    name = ""; logo = ""
                 }
             }
         }
@@ -309,12 +290,6 @@ class M3u(raw: String) : Source {
         load()
         val eps = series[item.id]?.eps ?: emptyList<Episode>()
         return Detail("", eps.sortedWith(compareBy({ it.season }, { it.num })))
-    }
-
-    override fun epg(item: Item): List<Prog> {
-        load()
-        if (item.kind != Kind.LIVE || epgUrl.isBlank()) return emptyList()
-        return Xmltv.forChannel(epgUrl, item.epg)
     }
 
     override fun url(item: Item) = item.url
