@@ -134,6 +134,8 @@ val GRAY = Color(0xFFCACACA)
 val ORANGE = Color(0xFFE50914) // LUMIO red accent
 
 val LocalWide = compositionLocalOf { false }
+/** Diseño estilo Android TV: TV real o celular en horizontal (barra lateral, listas y video lado a lado). */
+val LocalTv = compositionLocalOf { false }
 
 @Composable
 fun Modifier.focusBorder(shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(8.dp)): Modifier {

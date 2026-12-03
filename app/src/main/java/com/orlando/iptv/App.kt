@@ -127,8 +127,12 @@ fun App() {
     val act = ctx as? Activity
     val cfg = LocalConfiguration.current
     val tv = (cfg.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
-    val wide = tv || cfg.screenWidthDp >= 840
-    val landscapePhone = !wide && cfg.screenWidthDp > cfg.screenHeightDp
+    val landscape = cfg.screenWidthDp > cfg.screenHeightDp
+    // modo "TV": TV real o celular en horizontal
+    val tvLayout = tv || (landscape && cfg.screenWidthDp >= 560)
+    val wide = tvLayout || cfg.screenWidthDp >= 840
+    // películas y series en horizontal en un celular pequeño: pantalla completa automática (en vivo usa el diseño dividido)
+    val landscapePhone = !tv && landscape && cfg.screenWidthDp < 840 && Playback.current?.live != true
     var src by remember { mutableStateOf(Store.loadSource()) }
     var detail by remember { mutableStateOf<Item?>(null) }
     var multi by remember { mutableStateOf(false) }
@@ -139,12 +143,13 @@ fun App() {
     LaunchedEffect(Playback.fs) {
         act?.requestedOrientation = if (Playback.fs) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
-    LaunchedEffect(fsNow) {
+    val immersive = fsNow || (tvLayout && landscape)
+    LaunchedEffect(fsNow, immersive) {
         val w = act?.window
         if (w != null) {
             WindowCompat.setDecorFitsSystemWindows(w, !fsNow)
             val ctl = WindowCompat.getInsetsController(w, w.decorView)
-            if (fsNow) {
+            if (immersive) {
                 ctl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 ctl.hide(WindowInsetsCompat.Type.systemBars())
             } else {
@@ -166,7 +171,7 @@ fun App() {
         else if (detail != null) detail = null
         else multi = false
     }
-    CompositionLocalProvider(LocalWide provides wide) {
+    CompositionLocalProvider(LocalWide provides wide, LocalTv provides tvLayout) {
         Surface(Modifier.fillMaxSize(), color = BG, contentColor = Color.White) {
             val s = src
             val d = detail

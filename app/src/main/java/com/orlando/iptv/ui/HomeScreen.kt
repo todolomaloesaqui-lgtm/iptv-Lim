@@ -1,5 +1,6 @@
 package com.orlando.iptv
 
+import androidx.compose.foundation.layout.displayCutoutPadding
 import android.Manifest
 import android.app.Activity
 import android.app.PictureInPictureParams
@@ -141,7 +142,18 @@ fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: (
             else -> Shelf(src, Nav.sec.kind(), onOpen, onPlay) { Nav.searching = true }
         }
     }
-    if (LocalWide.current) {
+    if (LocalTv.current) {
+        Row(Modifier.fillMaxSize().displayCutoutPadding()) {
+            TvSidebar(
+                sections, Nav.sec,
+                onSearch = {
+                    if (Nav.sec == Section.LIVE) { Nav.liveSearch = !Nav.liveSearch; if (!Nav.liveSearch) Nav.liveQuery = "" }
+                    else Nav.searching = true
+                }
+            ) { Nav.sec = it; Nav.searching = false }
+            Box(Modifier.weight(1f)) { content() }
+        }
+    } else if (LocalWide.current) {
         Row(Modifier.fillMaxSize()) {
             NavigationRail(containerColor = Color(0xFF000000)) {
                 Spacer(Modifier.height(24.dp))

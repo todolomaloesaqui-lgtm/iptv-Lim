@@ -143,8 +143,9 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
     }
     val resume = Store.hist.filter { it.item.kind == kind }
     val favs = Store.favs.filter { it.kind == kind }
-    val cols = if (LocalWide.current) 6 else 3
-    val gw = ((cfg.screenWidthDp - 32 - 10 * (cols - 1)) / cols).dp
+    val side = if (LocalTv.current) 72 else if (LocalWide.current) 80 else 0
+    val cols = if (LocalTv.current) (if (cfg.screenWidthDp >= 760) 6 else 5) else if (LocalWide.current) 6 else 3
+    val gw = ((cfg.screenWidthDp - side - 32 - 10 * (cols - 1)) / cols).dp
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(APP_NAME.uppercase(), fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp, color = BLUE)
@@ -200,7 +201,7 @@ fun CategoryRow(src: Source, kind: Kind, cat: Category, hero: Boolean, onOpen: (
 
 @Composable
 fun MoreTile(onClick: () -> Unit) {
-    val s = if (LocalWide.current) 1.3f else 1f
+    val s = if (LocalTv.current && LocalConfiguration.current.screenWidthDp < 840) 1f else if (LocalWide.current) 1.3f else 1f
     Box(
         Modifier.width((120 * s).dp).height((180 * s).dp).clip(RoundedCornerShape(8.dp)).background(CARD)
             .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(8.dp)).focusBorder().clickable(onClick = onClick),
@@ -234,7 +235,7 @@ fun ItemRow(title: String, list: List<Item>, onOpen: (Item) -> Unit, onLong: (()
 
 @Composable
 fun ResumeRow(list: List<Hist>, onPlay: (Play) -> Unit) {
-    val s = if (LocalWide.current) 1.3f else 1f
+    val s = if (LocalTv.current && LocalConfiguration.current.screenWidthDp < 840) 1f else if (LocalWide.current) 1.3f else 1f
     Column {
         Text("Continuar viendo", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -254,7 +255,7 @@ fun ResumeRow(list: List<Hist>, onPlay: (Play) -> Unit) {
 @Composable
 fun Hero(media: Item, onOpen: (Item) -> Unit) {
     val wide = LocalWide.current
-    Box(Modifier.fillMaxWidth().height(if (wide) 360.dp else 420.dp)) {
+    Box(Modifier.fillMaxWidth().height(if (LocalTv.current) 230.dp else if (wide) 360.dp else 420.dp)) {
         AsyncImage(model = media.img, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to BG)))
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth(if (wide) 0.5f else 1f).padding(16.dp)) {
@@ -271,7 +272,7 @@ fun Hero(media: Item, onOpen: (Item) -> Unit) {
 @Composable
 fun Poster(media: Item, onOpen: (Item) -> Unit, width: Dp? = null) {
     val ctx = LocalContext.current
-    val s = if (LocalWide.current) 1.3f else 1f
+    val s = if (LocalTv.current && LocalConfiguration.current.screenWidthDp < 840) 1f else if (LocalWide.current) 1.3f else 1f
     val live = media.kind == Kind.LIVE
     Column(
         Modifier.width(width ?: ((if (live) 140 else 120) * s).dp).focusBorder().combinedClickable(

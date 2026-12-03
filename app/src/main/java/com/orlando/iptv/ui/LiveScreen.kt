@@ -154,7 +154,9 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
     BackHandler(enabled = s != null) { if (Playback.fs) Playback.fs = false else { Playback.collapse(); Nav.guide = false } }
     val sh = shown
     fun play(c: Item) = Playback.start(ctx, Play(listOf(src.url(c)), listOf(c.name), 0, c, live = true))
-    Column(Modifier.fillMaxSize()) {
+    if (LocalTv.current && s != null) {
+        TvLivePane(src, s, sh, catName, onShowCats = { showCats = true }, onMulti = onMulti) { c -> play(c) }
+    } else Column(Modifier.fillMaxSize()) {
         if (s != null) {
             VideoArea(onCollapse = { Playback.collapse(); Nav.guide = false })
             val num = (sh?.indexOfFirst { it.id == s.id } ?: -1) + 1
