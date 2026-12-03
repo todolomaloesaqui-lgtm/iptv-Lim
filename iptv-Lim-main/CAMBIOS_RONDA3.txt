@@ -1,0 +1,8 @@
+LUMIO - ronda 3 (no compilado en este entorno; el primer build en GitHub Actions es la prueba)
+
+- Reproductor fullscreen: botones Info, Descargar (solo VOD; una transmisión en vivo no se descarga) e Imagen en imagen arriba.
+- Brillo: etiqueta AUTO (toca el % para volver a AUTO). Volumen: muestra %.
+- Audio, Subtítulos y Ajustes abren cada uno su propio menú (Ajustes: aspecto y velocidad).
+- Corazón nuevo (FavHeart): grande, rojo relleno y rebote; usado en ficha, listas y reproductor.
+- Flechas anterior/siguiente: aro rojo más grueso y destello al pulsar. Volver: círculo oscuro.
+- Icono de la app: play rojo LUMIO sobre fondo oscuro (adaptive icon).
