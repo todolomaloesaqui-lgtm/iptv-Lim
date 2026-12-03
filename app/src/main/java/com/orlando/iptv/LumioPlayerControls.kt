@@ -41,6 +41,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -64,16 +66,16 @@ val LRing = Color(0x66FFFFFF)
 @Composable
 fun CircBtn(
     icon: ImageVector, desc: String, size: Dp = 40.dp, ring: Color = LRing,
-    bg: Color = Color.Transparent, enabled: Boolean = true, onClick: () -> Unit
+    bg: Color = Color.Transparent, enabled: Boolean = true, mod: Modifier = Modifier, onClick: () -> Unit
 ) {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val sc by animateFloatAsState(if (pressed) 0.92f else 1f, label = "cb")
     val glow = if (pressed && enabled) LRed.copy(alpha = 0.33f) else Color.Transparent
     Box(
-        Modifier.size(size).scale(sc).clip(CircleShape).background(bg).background(glow)
+        Modifier.size(size).then(mod).scale(sc).clip(CircleShape).background(bg).background(glow)
             .border(if (ring == LRed) 2.dp else 1.5.dp, if (enabled) ring else Color(0x22FFFFFF), CircleShape)
-            .clickable(interactionSource = src, indication = null, enabled = enabled) { Playback.tick++; onClick() },
+            .focusBorder(CircleShape).clickable(interactionSource = src, indication = null, enabled = enabled) { Playback.tick++; onClick() },
         Alignment.Center
     ) {
         Icon(icon, desc, tint = if (enabled) Color.White else Color(0x55FFFFFF), modifier = Modifier.size(size * 0.55f))
@@ -95,7 +97,7 @@ fun FavHeart(fav: Boolean, size: Dp = 32.dp, modifier: Modifier = Modifier, onCl
         if (fav) "Quitar de favoritos" else "Añadir a favoritos",
         tint = if (fav) LRed else Color(0xFFBBBBBB),
         modifier = modifier.size(size).scale(scale.value)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            .focusBorder(CircleShape).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
     )
 }
 
@@ -104,7 +106,7 @@ fun FavHeart(fav: Boolean, size: Dp = 32.dp, modifier: Modifier = Modifier, onCl
 fun BackCircle(size: Dp = 42.dp, onClick: () -> Unit) {
     Box(
         Modifier.size(size).clip(CircleShape).background(Color(0xB3000000)).border(1.5.dp, LRing, CircleShape)
-            .clickable { Playback.tick++; onClick() },
+            .focusBorder(CircleShape).clickable { Playback.tick++; onClick() },
         Alignment.Center
     ) { Icon(Icons.Rounded.ArrowBack, "Volver", tint = Color.White, modifier = Modifier.size(size * 0.55f)) }
 }
@@ -148,6 +150,8 @@ fun BoxScope.LumioFullscreenControls() {
     val sysBright = remember { Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f }
     val bright = if (Playback.bright >= 0f) Playback.bright else sysBright
 
+    val playFocus = remember { FocusRequester() }
+    val tv = remember { isTv(ctx) }
     val item = cur?.item
     val isFav = item != null && Store.favs.any { it.kind == item.kind && it.id == item.id }
     val subtitle = when {
@@ -161,8 +165,8 @@ fun BoxScope.LumioFullscreenControls() {
     val showBar = !live || timeshift
 
     // ocultar controles tras inactividad
-    LaunchedEffect(Playback.ctrl, Playback.tick, Playback.wantPlay, showTracks, locked) {
-        if (Playback.ctrl && Playback.wantPlay && !showTracks) { delay(if (locked) 2000 else 4000); Playback.ctrl = false }
+    LaunchedEffect(Playback.ctrl, Playback.tick, Playback.wantPlay, showTracks, locked, Playback.chanList) {
+        if (Playback.ctrl && Playback.wantPlay && !showTracks && !Playback.chanList) { delay(if (locked) 2000 else 4000); Playback.ctrl = false }
     }
     // progreso, volumen y datos reales del video
     LaunchedEffect(Playback.ctrl, e) {
@@ -255,15 +259,16 @@ fun BoxScope.LumioFullscreenControls() {
                         Toast.makeText(ctx, "Descargando: " + Playback.title, Toast.LENGTH_SHORT).show()
                     }
                 }
-                if (Build.VERSION.SDK_INT >= 26) CircBtn(Icons.Rounded.PictureInPictureAlt, "Imagen en imagen", 40.dp) {
-                    (ctx as? Activity)?.enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build())
+                if (Build.VERSION.SDK_INT >= 26 && !tv) CircBtn(Icons.Rounded.PictureInPictureAlt, "Imagen en imagen", 40.dp) {
+                    runCatching { (ctx as? Activity)?.enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()) }
+                        .onFailure { Toast.makeText(ctx, "Imagen en imagen no disponible", Toast.LENGTH_SHORT).show() }
                 }
                 if (item != null) FavHeart(isFav, 36.dp) { Store.toggleFav(item) }
                 CircBtn(Icons.Rounded.Lock, "Bloquear controles", 40.dp) { locked = true }
             }
 
             // ── título (izquierda, a media altura) ──
-            Column(Modifier.align(Alignment.CenterStart).padding(start = 32.dp, end = 120.dp, bottom = 110.dp)) {
+            Column(Modifier.align(Alignment.CenterStart).padding(start = 32.dp, end = 120.dp, bottom = 150.dp)) {
                 Text(title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(6.dp))
                 Text(subtitle, color = Color(0xFFE6E6E6), fontSize = 15.sp)
@@ -282,7 +287,7 @@ fun BoxScope.LumioFullscreenControls() {
                 Spacer(Modifier.height(5.dp))
                 if (Playback.bright < 0f) Text("AUTO", color = LRed, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 else Text("${(bright * 100).roundToInt()}%", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable { Playback.bright = -1f; Playback.tick++ })
+                    modifier = Modifier.focusBorder().clickable { Playback.bright = -1f; Playback.tick++ })
             }
             Column(Modifier.align(Alignment.CenterEnd).padding(end = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 VBar(vol, Modifier.height(100.dp), icon = { Icon(Icons.Rounded.VolumeUp, "Volumen", tint = Color(0xFF2C2C2E), modifier = Modifier.size(20.dp)) }) {
@@ -294,83 +299,89 @@ fun BoxScope.LumioFullscreenControls() {
                 Text("${(vol * 100).roundToInt()}%", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
             }
 
-            // ── abajo ──
-            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp)) {
-                Box(Modifier.fillMaxWidth()) {
-                    // izquierda: tiempo + anterior/siguiente
-                    Row(Modifier.align(Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (showBar) Text(fmtTime(pos) + " / " + fmtTime(dur), color = Color.White, fontSize = 13.sp)
-                        else Text("EN VIVO", color = LRed, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        CircBtn(Icons.Rounded.SkipPrevious, if (live) "Canal anterior" else "Anterior", 40.dp, ring = LRed) { miniSkip(ctx, -1) }
-                        CircBtn(Icons.Rounded.SkipNext, if (live) "Canal siguiente" else "Siguiente", 40.dp, ring = LRed) { miniSkip(ctx, 1) }
+            // ── abajo: bloque centrado y compacto (mismo estilo que el resto de la interfaz) ──
+            LaunchedEffect(Unit) { if (tv) { delay(120); runCatching { playFocus.requestFocus() } } }
+            Column(
+                Modifier.align(Alignment.BottomCenter).widthIn(max = 600.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // progreso con los tiempos a los lados
+                if (showBar && e != null) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(fmtTime(pos), color = Color.White, fontSize = 12.sp)
+                        Slider(
+                            value = if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f,
+                            onValueChange = { seeking = true; pos = (it * dur).toLong(); Playback.tick++ },
+                            onValueChangeFinished = { e.seekTo(pos); seeking = false },
+                            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color(0x55FFFFFF)),
+                            modifier = Modifier.weight(1f).height(24.dp).padding(horizontal = 6.dp)
+                        )
+                        Text(fmtTime(dur), color = Color.White, fontSize = 12.sp)
                     }
-                    // centro: atrás / play / adelante
-                    Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        val canSeek = e != null && (!live || timeshift)
-                        CircBtn(Icons.Rounded.Replay10, "Retroceder", 38.dp, enabled = canSeek) {
-                            e?.seekTo((e.currentPosition - (if (live) 5_000L else 10_000L)).coerceAtLeast(0L))
+                } else {
+                    Text("EN VIVO", color = LRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(4.dp))
+                // transporte: anterior · -10 · play · +10 · siguiente (simétrico)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    val canSeek = e != null && (!live || timeshift)
+                    CircBtn(Icons.Rounded.SkipPrevious, if (live) "Canal anterior" else "Anterior", 36.dp, ring = LRed) { miniSkip(ctx, -1) }
+                    CircBtn(Icons.Rounded.Replay10, "Retroceder", 36.dp, enabled = canSeek) {
+                        e?.seekTo((e.currentPosition - (if (live) 5_000L else 10_000L)).coerceAtLeast(0L))
+                    }
+                    CircBtn(
+                        if (Playback.wantPlay) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Reproducir o pausar", 54.dp,
+                        ring = Color.Transparent, bg = LPlayBg, mod = Modifier.focusRequester(playFocus)
+                    ) { e?.let { it.playWhenReady = !it.playWhenReady } }
+                    CircBtn(Icons.Rounded.Forward10, "Adelantar", 36.dp, enabled = canSeek) {
+                        e?.let { p ->
+                            val t = p.currentPosition + (if (live) 15_000L else 10_000L)
+                            p.seekTo(if (p.duration > 0) t.coerceAtMost(p.duration) else t)
                         }
-                        CircBtn(
-                            if (Playback.wantPlay) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Reproducir o pausar", 58.dp,
-                            ring = Color.Transparent, bg = LPlayBg
-                        ) { e?.let { it.playWhenReady = !it.playWhenReady } }
-                        CircBtn(Icons.Rounded.Forward10, "Adelantar", 38.dp, enabled = canSeek) {
-                            e?.let { p ->
-                                val t = p.currentPosition + (if (live) 15_000L else 10_000L)
-                                p.seekTo(if (p.duration > 0) t.coerceAtMost(p.duration) else t)
+                    }
+                    CircBtn(Icons.Rounded.SkipNext, if (live) "Canal siguiente" else "Siguiente", 36.dp, ring = LRed) { miniSkip(ctx, 1) }
+                }
+                Spacer(Modifier.height(6.dp))
+                // ajustes: audio, subtítulos, aspecto, repetir, silencio, ajustes
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircBtn(Icons.Rounded.MusicNote, "Audio", 32.dp) { trackMode = "audio" }
+                    CircBtn(Icons.Rounded.ClosedCaption, "Subtítulos", 32.dp) { trackMode = "subs" }
+                    CircBtn(Icons.Rounded.AspectRatio, "Aspecto: " + RESIZE_LABELS[Playback.resize], 32.dp) { Playback.cycleResize() }
+                    if (!live) CircBtn(Icons.Rounded.Repeat, "Repetir", 32.dp, ring = if (repeatOne) LRed else LRing) {
+                        repeatOne = !repeatOne
+                        e?.repeatMode = if (repeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                    }
+                    CircBtn(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, "Silenciar", 32.dp) {
+                        muted = !muted; e?.volume = if (muted) 0f else 1f
+                    }
+                    CircBtn(Icons.Rounded.Tune, "Ajustes", 32.dp) { trackMode = "settings" }
+                }
+                // en vivo: datos reales + accesos (solo con datos reales)
+                if (live) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val info = listOf(resLabel, fpsLabel).filter { it.isNotEmpty() }.joinToString(" · ")
+                        if (info.isNotEmpty()) InfoChip(info)
+                        if (Playback.channels.isNotEmpty()) {
+                            Row(
+                                Modifier.clip(RoundedCornerShape(18.dp)).border(1.5.dp, LRing, RoundedCornerShape(18.dp))
+                                    .focusBorder(RoundedCornerShape(18.dp)).clickable { Playback.tick++; Playback.chanList = true }.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.FormatListBulleted, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Canales", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
-                    }
-                    // derecha: audio, ajustes, repetir, subtítulos, aspecto
-                    Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircBtn(Icons.Rounded.MusicNote, "Audio", 38.dp) { trackMode = "audio" }
-                        CircBtn(Icons.Rounded.Tune, "Ajustes", 38.dp) { trackMode = "settings" }
-                        if (!live) CircBtn(Icons.Rounded.Repeat, "Repetir", 38.dp, ring = if (repeatOne) LRed else LRing) {
-                            repeatOne = !repeatOne
-                            e?.repeatMode = if (repeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                        }
-                        CircBtn(Icons.Rounded.ClosedCaption, "Subtítulos", 38.dp) { trackMode = "subs" }
-                        CircBtn(Icons.Rounded.AspectRatio, "Aspecto: " + RESIZE_LABELS[Playback.resize], 38.dp) { Playback.cycleResize() }
-                        CircBtn(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, "Silenciar", 38.dp) {
-                            muted = !muted; e?.volume = if (muted) 0f else 1f
-                        }
-                    }
-                }
-                // barra de progreso
-                if (showBar && e != null) {
-                    Slider(
-                        value = if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f,
-                        onValueChange = { seeking = true; pos = (it * dur).toLong(); Playback.tick++ },
-                        onValueChangeFinished = { e.seekTo(pos); seeking = false },
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color(0x55FFFFFF)),
-                        modifier = Modifier.fillMaxWidth().height(28.dp)
-                    )
-                } else Spacer(Modifier.height(10.dp))
-                // chips (solo en vivo, y solo con datos reales)
-                if (live) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (resLabel.isNotEmpty()) InfoChip(resLabel)
-                    if (fpsLabel.isNotEmpty()) InfoChip(fpsLabel)
-                    if (timeshift) InfoChip("Timeshift en reproducción")
-                    Spacer(Modifier.weight(1f))
-                    if (Playback.channels.isNotEmpty()) {
                         Row(
-                            Modifier.clip(RoundedCornerShape(20.dp)).border(1.5.dp, LRing, RoundedCornerShape(20.dp))
-                                .clickable { Playback.tick++; Playback.chanList = true }.padding(horizontal = 14.dp, vertical = 8.dp),
+                            Modifier.clip(RoundedCornerShape(18.dp)).border(1.5.dp, LRed, RoundedCornerShape(18.dp))
+                                .focusBorder(RoundedCornerShape(18.dp)).clickable(enabled = timeshift) { Playback.tick++; e?.seekToDefaultPosition() }.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.FormatListBulleted, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Más canales", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Rounded.Sensors, null, tint = if (timeshift) LRed else LRed.copy(alpha = 0.4f), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Directo", color = if (timeshift) LRed else LRed.copy(alpha = 0.4f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
-                    }
-                    Row(
-                        Modifier.clip(RoundedCornerShape(20.dp)).border(1.5.dp, LRed, RoundedCornerShape(20.dp))
-                            .clickable(enabled = timeshift) { Playback.tick++; e?.seekToDefaultPosition() }.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.Sensors, null, tint = if (timeshift) LRed else LRed.copy(alpha = 0.4f), modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Ir al directo", color = if (timeshift) LRed else LRed.copy(alpha = 0.4f), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

@@ -9,6 +9,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.GestureDetector
 import android.view.MotionEvent
 import android.media.AudioManager
 import android.provider.Settings
@@ -16,7 +17,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.material.icons.Icons
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.rounded.ClosedCaption as RiCc
 import androidx.compose.material.icons.rounded.Replay10 as RiBack10
@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Close as RiClose
 import androidx.compose.material.icons.rounded.Search as RiSearch
 import androidx.media3.common.C
 import androidx.media3.common.TrackSelectionOverride
+import android.view.View
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import android.view.WindowManager
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.lazy.rememberLazyListState
 import android.widget.Toast
@@ -58,6 +60,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -94,6 +97,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -124,15 +129,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 const val APP_NAME = "Lumio"
+// Colores del tema: en Android 12+ se llenan con Monet (colores del fondo de pantalla).
 var BG: Color by mutableStateOf(Color(0xFF000000))
 var CARD: Color by mutableStateOf(Color(0xFF121212))
-var BLUE: Color by mutableStateOf(Color(0xFFE50914))
-var ORANGE: Color by mutableStateOf(Color(0xFFE50914))
-var ONACC: Color by mutableStateOf(Color.White)
-var SURF: Color by mutableStateOf(Color(0xFF140707))
-var LINE: Color by mutableStateOf(Color(0xFF351215))
-var SEL: Color by mutableStateOf(Color(0xFF2A1013))
-var PLAYBG: Color by mutableStateOf(Color(0xFF8E2A1F))
+var BLUE: Color by mutableStateOf(Color(0xFFE50914))      // acento
+var ORANGE: Color by mutableStateOf(Color(0xFFE50914))    // acento
+var ONACC: Color by mutableStateOf(Color.White)           // texto sobre el acento
+var SURF: Color by mutableStateOf(Color(0xFF140707))      // chips / fondos de tarjetas
+var LINE: Color by mutableStateOf(Color(0xFF351215))      // bordes
+var SEL: Color by mutableStateOf(Color(0xFF2A1013))       // elemento seleccionado
+var PLAYBG: Color by mutableStateOf(Color(0xFF8E2A1F))    // botón play
 val GRAY = Color(0xFFCACACA)
 
 fun applyMonet(c: Context) {
@@ -149,6 +155,9 @@ fun lumioScheme(): androidx.compose.material3.ColorScheme =
     if (Build.VERSION.SDK_INT >= 31) androidx.compose.material3.dynamicDarkColorScheme(LocalContext.current)
     else darkColorScheme(primary = BLUE, background = BG, surface = BG)
 val LocalWide = compositionLocalOf { false }
+val LocalLand = compositionLocalOf { false }   // teléfono/tablet girado en horizontal
+
+fun isTv(c: Context) = (c.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
 
 enum class Section(val icon: String, val label: String) {
     HOME("⌂", "Inicio"), LIVE("📺", "TV en vivo"), MOVIES("🎬", "Películas"), SERIES("🎞️", "Series"), DOWNLOADS("⬇️", "Descargas"), SETTINGS("⚙️", "Ajustes")
@@ -174,6 +183,7 @@ class MainActivity : ComponentActivity() {
                 .crossfade(true)
                 .build()
         )
+        window.attributes = window.attributes.apply { rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT }
         if (Build.VERSION.SDK_INT >= 28) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -185,15 +195,56 @@ class MainActivity : ComponentActivity() {
         setContent { MaterialTheme(colorScheme = lumioScheme()) { App() } }
     }
 
-    // FIX PiP: no entrar si ya estamos dentro, y sin excepciones
-    override fun onUserLeaveHint() {
-        val cur = Playback.current ?: return
-        if (Store.pipOnLeave() && Build.VERSION.SDK_INT >= 26 && !isInPictureInPictureMode) {
-            runCatching {
-                enterPictureInPictureMode(
-                    PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()
-                )
+    /** Control remoto / teclas multimedia (Android TV, Bluetooth, auriculares). */
+    override fun dispatchKeyEvent(ev: android.view.KeyEvent): Boolean {
+        if (ev.action == android.view.KeyEvent.ACTION_DOWN && Playback.current != null && handleRemote(ev.keyCode)) return true
+        return super.dispatchKeyEvent(ev)
+    }
+
+    private fun handleRemote(code: Int): Boolean {
+        val e = Playback.exo ?: return false
+        val live = Playback.current?.live == true
+        // con los controles visibles, mover el foco con las flechas reinicia el temporizador de ocultado
+        val dpadKey = code == android.view.KeyEvent.KEYCODE_DPAD_UP || code == android.view.KeyEvent.KEYCODE_DPAD_DOWN ||
+            code == android.view.KeyEvent.KEYCODE_DPAD_LEFT || code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT ||
+            code == android.view.KeyEvent.KEYCODE_DPAD_CENTER || code == android.view.KeyEvent.KEYCODE_ENTER
+        if (dpadKey && Playback.fs && Playback.ctrl) Playback.tick++
+        fun seek(ms: Long) {
+            if (live && !e.isCurrentMediaItemSeekable) return
+            e.seekTo((e.currentPosition + ms).coerceAtLeast(0L))
+            Playback.banner = if (ms > 0) "+${ms / 1000} s" else "${ms / 1000} s"
+        }
+        when (code) {
+            android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, android.view.KeyEvent.KEYCODE_HEADSETHOOK ->
+                { e.playWhenReady = !e.playWhenReady; return true }
+            android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> { e.playWhenReady = true; return true }
+            android.view.KeyEvent.KEYCODE_MEDIA_STOP -> { Playback.stop(); return true }
+            android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> { e.playWhenReady = false; return true }
+            android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seek(30_000); return true }
+            android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> { seek(-30_000); return true }
+            android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> { if (live) Playback.zap(this, 1) else e.seekToNextMediaItem(); return true }
+            android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { if (live) Playback.zap(this, -1) else e.seekToPreviousMediaItem(); return true }
+            android.view.KeyEvent.KEYCODE_CHANNEL_UP -> { if (live) { Playback.zap(this, 1); return true } }
+            android.view.KeyEvent.KEYCODE_CHANNEL_DOWN -> { if (live) { Playback.zap(this, -1); return true } }
+        }
+        // Pantalla completa con controles ocultos: las flechas controlan el video directamente.
+        if (Playback.fs && !Playback.ctrl && !Playback.chanList) {
+            when (code) {
+                android.view.KeyEvent.KEYCODE_DPAD_CENTER, android.view.KeyEvent.KEYCODE_ENTER, android.view.KeyEvent.KEYCODE_NUMPAD_ENTER ->
+                    { Playback.ctrl = true; Playback.tick++; return true }
+                android.view.KeyEvent.KEYCODE_DPAD_LEFT -> { seek(-10_000); return true }
+                android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> { seek(10_000); return true }
+                android.view.KeyEvent.KEYCODE_DPAD_UP -> { if (live) Playback.zap(this, 1) else { Playback.ctrl = true; Playback.tick++ }; return true }
+                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> { if (live) Playback.zap(this, -1) else { Playback.ctrl = true; Playback.tick++ }; return true }
             }
+        }
+        return false
+    }
+
+    override fun onUserLeaveHint() {
+        if (Playback.current != null && Store.pipOnLeave() && Build.VERSION.SDK_INT >= 26 && !isTv(this)) {
+            // si el manifest no declara supportsPictureInPicture esto lanzaba IllegalStateException y cerraba la app
+            runCatching { enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()) }
         }
     }
 
@@ -202,59 +253,34 @@ class MainActivity : ComponentActivity() {
         Playback.setVideoEnabled(true)
     }
 
-    // FIX PiP: NO liberar el player cuando estamos en PiP
     override fun onStop() {
         super.onStop()
-        if (isInPictureInPictureMode) return
-        if (Store.bgPlay()) Playback.setVideoEnabled(false)
-        else Playback.exo?.playWhenReady = false
+        // al girar la pantalla la actividad se recrea: no hay que pausar ni detener la reproducción
+        if (isChangingConfigurations) return
+        if (isInPictureInPictureMode) {
+            Playback.stop()
+        } else if (Store.bgPlay()) {
+            Playback.setVideoEnabled(false)
+        } else {
+            Playback.exo?.playWhenReady = false
+        }
     }
 
-    // FIX rotación: no matar el player si solo cambia la configuración
     override fun onDestroy() {
-        if (isFinishing && !isChangingConfigurations) Playback.stop()
+        if (isFinishing) Playback.stop()
         super.onDestroy()
     }
 
-    // FIX PiP: marcar inPip y reactivar video al salir
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         AppState.inPip = isInPictureInPictureMode
-        Playback.inPip = isInPictureInPictureMode
-        if (!isInPictureInPictureMode) Playback.setVideoEnabled(true)
-    }
-
-    // NUEVO: control con mando de Android TV (D-pad)
-    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        val e = Playback.exo
-        if (e != null && (Playback.expanded || Playback.fs)) {
-            when (event.keyCode) {
-                android.view.KeyEvent.KEYCODE_DPAD_CENTER,
-                android.view.KeyEvent.KEYCODE_ENTER,
-                android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                    if (event.action == android.view.KeyEvent.ACTION_UP) e.playWhenReady = !e.playWhenReady
-                    return true
-                }
-                android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (event.action == android.view.KeyEvent.ACTION_UP)
-                        e.seekTo((e.currentPosition - 10_000).coerceAtLeast(0))
-                    return true
-                }
-                android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (event.action == android.view.KeyEvent.ACTION_UP)
-                        e.seekTo(e.currentPosition + 10_000)
-                    return true
-                }
-            }
-        }
-        return super.dispatchKeyEvent(event)
     }
 }
 
 @Composable
-fun Modifier.focusBorder(): Modifier {
+fun Modifier.focusBorder(shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(8.dp)): Modifier {
     var f by remember { mutableStateOf(false) }
-    return this.onFocusChanged { f = it.isFocused }.border(2.dp, if (f) Color.White else Color.Transparent, RoundedCornerShape(8.dp))
+    return this.onFocusChanged { f = it.isFocused }.border(if (f) 3.dp else 2.dp, if (f) Color.White else Color.Transparent, shape)
 }
 
 @Composable
@@ -263,13 +289,14 @@ fun App() {
     val act = ctx as? Activity
     val cfg = LocalConfiguration.current
     val tv = (cfg.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
-    val wide = tv || cfg.screenWidthDp >= 840 || (cfg.screenWidthDp > cfg.screenHeightDp && cfg.screenWidthDp >= 600)
-    val landscapePhone = !wide && cfg.screenWidthDp > cfg.screenHeightDp
+    val wide = tv || cfg.smallestScreenWidthDp >= 600
+    val land = !tv && cfg.screenWidthDp > cfg.screenHeightDp
+    val landscapePhone = !wide && land
     var src by remember { mutableStateOf(Store.loadSource()) }
     var detail by remember { mutableStateOf<Item?>(null) }
     var multi by remember { mutableStateOf(false) }
     val cur = Playback.current
-    val fsNow = cur != null && (Playback.fs || (landscapePhone && Playback.expanded))
+    val fsNow = cur != null && (Playback.fs || ((landscapePhone || (tv && cur.live)) && Playback.expanded))
     SideEffect { Playback.src = src }
     LaunchedEffect(cur != null) { if (cur != null) while (true) { delay(5000); Playback.saveHist() } }
     LaunchedEffect(Playback.fs) {
@@ -303,7 +330,7 @@ fun App() {
         else if (detail != null) detail = null
         else multi = false
     }
-    CompositionLocalProvider(LocalWide provides wide) {
+    CompositionLocalProvider(LocalWide provides wide, LocalLand provides land) {
         Surface(Modifier.fillMaxSize(), color = BG, contentColor = Color.White) {
             val s = src
             val d = detail
@@ -330,19 +357,19 @@ fun App() {
                         { Playback.stop(); Store.clearApiCache(); Nav.reset(); src = Store.loadSource() }
                     ) { Playback.stop(); Store.logout(); Nav.reset(); src = null } }
                 }
-                if (s != null && cur != null && !Playback.expanded && !Playback.miniAnim && !AppState.inPip && !fsNow && !multi) {
-                    MiniPlayer {
+                if (s != null && cur != null && !Playback.expanded && !AppState.inPip && !fsNow && !multi) {
+                    MiniPlayer(intro = Playback.miniAnim) {
+                        // al expandir un canal en vivo recordamos la sección actual para volver a ella al minimizar
                         if (cur.live && Nav.sec != Section.LIVE) Nav.backSec = Nav.sec
                         Playback.expanded = true
                     }
                 }
-                if (s != null && cur != null && Playback.miniAnim && !fsNow && !AppState.inPip && !multi) {
-                    MinimizeOverlay { Playback.miniFromAnim = true; Playback.miniAnim = false }
-                }
             }
         }
     }
-}@Composable
+}
+
+@Composable
 fun Login(onOk: (Source) -> Unit) {
     var m3u by remember { mutableStateOf(false) }
     var url by remember { mutableStateOf("") }
@@ -393,31 +420,13 @@ fun HomeDashboard(onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onNavigate: (S
     val history = Store.hist.toList().take(12)
     val favorites = Store.favs.toList().take(20)
     val recentItems = history.map { it.item }.distinctBy { it.kind to it.id }
-    val ctx = LocalContext.current
-    // "Ahora en vivo": canales con programa en curso
-    val nowLive by produceState<List<Pair<Item, Prog>>>(emptyList()) {
-        val src = Playback.src ?: return@produceState
-        val all = withContext(Dispatchers.IO) { runCatching { src.all(Kind.LIVE) }.getOrDefault(emptyList()) }.take(40)
-        val now = System.currentTimeMillis() / 1000
-        val out = mutableListOf<Pair<Item, Prog>>()
-        for (c in all) {
-            val epg = EpgCache.get(c.id) ?: withContext(Dispatchers.IO) {
-                runCatching { src.epg(c) }.getOrDefault(emptyList())
-            }.also { EpgCache.put(c.id, it) }
-            val pr = epg.firstOrNull { it.start <= now && it.stop > now } ?: continue
-            out += c to pr
-            if (out.size >= 12) break
-        }
-        value = out
-    }
     Column(Modifier.fillMaxSize().background(BG)) {
         LazyColumn(contentPadding = PaddingValues(bottom = 104.dp)) {
-            // Banner más pequeño (fix visual)
             item {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp)) {
-                    Text("LUMIO", color = ORANGE, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                    Text("Inicio", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                    Text("Retoma lo que estabas viendo o explora tu biblioteca", color = GRAY, fontSize = 12.sp)
+                Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 20.dp)) {
+                    Text("LUMIO", color = ORANGE, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+                    Text("Inicio", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                    Text("Retoma lo que estabas viendo o explora tu biblioteca", color = GRAY, fontSize = 13.sp)
                 }
             }
             item {
@@ -425,33 +434,6 @@ fun HomeDashboard(onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onNavigate: (S
                     HomeShortcut("TV en vivo", "◉", Section.LIVE, onNavigate, Modifier.weight(1f))
                     HomeShortcut("Películas", "▣", Section.MOVIES, onNavigate, Modifier.weight(1f))
                     HomeShortcut("Series", "▤", Section.SERIES, onNavigate, Modifier.weight(1f))
-                }
-            }
-            // NUEVO: Ahora en vivo (tarjetas pequeñas)
-            if (nowLive.isNotEmpty()) item {
-                Text("AHORA EN VIVO", color = ORANGE, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp))
-                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(nowLive) { (ch, pr) ->
-                        Column(
-                            Modifier.width(140.dp).clip(RoundedCornerShape(12.dp)).background(CARD)
-                                .border(1.dp, LINE, RoundedCornerShape(12.dp)).focusBorder()
-                                .clickable {
-                                    val s = Playback.src ?: return@clickable
-                                    Playback.start(ctx, Play(listOf(s.url(ch)), listOf(ch.name), 0, ch, live = true))
-                                }.padding(8.dp)
-                        ) {
-                            AsyncImage(model = ch.img, contentDescription = null, contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(8.dp)).background(BG))
-                            Text(ch.name.uppercase(), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
-                            Text(pr.title, color = GRAY, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val now = System.currentTimeMillis() / 1000
-                            LinearProgressIndicator(
-                                progress = { ((now - pr.start).toFloat() / (pr.stop - pr.start).coerceAtLeast(1)).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().height(2.dp).padding(top = 4.dp),
-                                color = ORANGE, trackColor = SEL
-                            )
-                        }
-                    }
                 }
             }
             if (history.isNotEmpty()) item {
@@ -482,8 +464,8 @@ fun HomeDashboard(onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onNavigate: (S
 
 @Composable
 private fun HomeShortcut(title: String, glyph: String, section: Section, onNavigate: (Section) -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier.clip(RoundedCornerShape(14.dp)).background(SURF).border(1.dp, LINE, RoundedCornerShape(14.dp)).clickable { onNavigate(section) }.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(glyph, color = Color.White, fontSize = 20.sp)
+    Column(modifier.clip(RoundedCornerShape(14.dp)).background(SURF).border(1.dp, LINE, RoundedCornerShape(14.dp)).focusBorder().clickable { onNavigate(section) }.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(glyph, color = Color.White, fontSize = 21.sp)
         Text(title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 5.dp), maxLines = 1)
     }
 }
@@ -517,6 +499,11 @@ fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: (
                     NavigationRailItem(selected = Nav.sec == t, onClick = { Nav.sec = t; Nav.searching = false }, icon = { NavIcon(t, Color.White) }, label = { Text(t.label) })
                 }
             }
+            Box(Modifier.weight(1f)) { content() }
+        }
+    } else if (LocalLand.current) {
+        Row(Modifier.fillMaxSize()) {
+            LandscapeRail(sections, Nav.sec) { Nav.sec = it; Nav.searching = false }
             Box(Modifier.weight(1f)) { content() }
         }
     } else {
@@ -557,6 +544,25 @@ fun Home(src: Source, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onMulti: (
     }
 }
 
+/** Barra lateral compacta para teléfonos en horizontal (la barra flotante inferior come demasiado alto). */
+@Composable
+fun LandscapeRail(sections: List<Section>, sel: Section, onSel: (Section) -> Unit) {
+    Column(
+        Modifier.fillMaxHeight().width(64.dp).background(BG).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        sections.forEach { t ->
+            val on = t == sel
+            Box(
+                Modifier.padding(vertical = 2.dp).size(48.dp).clip(RoundedCornerShape(16.dp))
+                    .background(if (on) SEL else Color.Transparent)
+                    .focusBorder(RoundedCornerShape(16.dp)).clickable { onSel(t) },
+                Alignment.Center
+            ) { NavIcon(t, if (on) Color.White else Color(0xFF8A8A8A)) }
+        }
+    }
+}
+
 @Composable
 fun NavIcon(sec: Section, color: Color, dp: Dp = 24.dp) {
     Canvas(Modifier.size(dp)) {
@@ -565,7 +571,7 @@ fun NavIcon(sec: Section, color: Color, dp: Dp = 24.dp) {
         fun o(x: Float, y: Float) = Offset(x * u, y * u)
         when (sec) {
             Section.HOME -> {
-                val p = Path().apply { moveTo(3f * u, 11f * u); lineTo(12f * u, 3.5f * u); lineTo(21f * u, 11f * u); lineTo(18.5f * u, 11f * u); lineTo(18.5f * u, 20f * u); lineTo(5.5f * u, 20f); lineTo(5.5f * u, 11f); close() }
+                val p = Path().apply { moveTo(3f * u, 11f * u); lineTo(12f * u, 3.5f * u); lineTo(21f * u, 11f * u); lineTo(18.5f * u, 11f * u); lineTo(18.5f * u, 20f * u); lineTo(5.5f * u, 20f * u); lineTo(5.5f * u, 11f * u); close() }
                 drawPath(p, color, style = st)
                 drawRoundRect(color, o(9f, 13f), Size(6f * u, 7f * u), CornerRadius(1f * u), style = st)
             }
@@ -630,7 +636,7 @@ fun FloatingNav(sections: List<Section>, sel: Section, onSearch: (() -> Unit)?, 
                     val on = t == sel
                     Box(
                         Modifier.width(52.dp).clip(RoundedCornerShape(28.dp)).background(if (on) SEL else Color.Transparent)
-                            .clickable { if (!expanded) Nav.navExpanded = true else onSel(t) }.padding(vertical = 12.dp),
+                            .focusBorder().clickable { if (!expanded) Nav.navExpanded = true else onSel(t) }.padding(vertical = 12.dp),
                         contentAlignment = Alignment.Center
                     ) { NavIcon(t, if (on) Color.White else Color(0xFF8A8A8A)) }
                 }
@@ -656,7 +662,7 @@ fun SettingSwitch(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
 fun OptChip(label: String, on: Boolean, onClick: () -> Unit) {
     Text(
         label, color = if (on) ONACC else GRAY, fontSize = 13.sp,
-        modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) BLUE else SURF).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp)
+        modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) BLUE else SURF).focusBorder().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp)
     )
 }
 
@@ -676,6 +682,7 @@ fun SettingsScreen(onRefresh: () -> Unit, onLogout: () -> Unit) {
     var online by remember { mutableStateOf(Store.onlinePosters()) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("Ajustes", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+
         SettingHeader("Reproducción")
         Text("Tiempo de búfer: " + (if (buf == 0) "automático" else "$buf s"), color = Color.White)
         Slider(
@@ -703,6 +710,7 @@ fun SettingsScreen(onRefresh: () -> Unit, onLogout: () -> Unit) {
         SettingSwitch("Seguir reproduciendo en segundo plano", bg) { bg = it; Store.setBgPlay(it) }
         SettingSwitch("Imagen en imagen al salir de la app", pip) { pip = it; Store.setPipOnLeave(it) }
         SettingSwitch("Deslizar hacia arriba = siguiente canal", swUp) { swUp = it; Store.setSwipeUpNext(it) }
+
         SettingHeader("Descargas")
         SettingSwitch("Descargar el siguiente episodio automáticamente", auto) { auto = it; Store.setAutoDlNext(it) }
         SettingSwitch("Descargar solo con Wi-Fi", wifi) { wifi = it; Store.setWifiOnly(it); Dl.applyRequirements(ctx) }
@@ -710,6 +718,7 @@ fun SettingsScreen(onRefresh: () -> Unit, onLogout: () -> Unit) {
             Dl.removeAll(ctx)
             Toast.makeText(ctx, "Descargas borradas", Toast.LENGTH_SHORT).show()
         }) { Text("Borrar todas las descargas") }
+
         SettingHeader("Lista y contenido")
         Text("Actualizar la lista automáticamente", color = Color.White)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -727,7 +736,9 @@ fun SettingsScreen(onRefresh: () -> Unit, onLogout: () -> Unit) {
             Store.unhide("")
             Toast.makeText(ctx, "Categorías restauradas", Toast.LENGTH_SHORT).show()
         }) { Text("Mostrar categorías ocultas") }
+
         SettingSwitch("Buscar carátulas en línea si faltan o se repiten", online) { online = it; Store.setOnlinePosters(it) }
+
         SettingHeader("Cuenta")
         Button(onClick = onLogout) { Text("Cerrar sesión") }
         Spacer(Modifier.height(16.dp))
@@ -738,12 +749,12 @@ fun SettingsScreen(onRefresh: () -> Unit, onLogout: () -> Unit) {
 
 @Composable
 fun RoundBtn(icon: String, onClick: () -> Unit) {
-    Box(Modifier.size(44.dp).clip(CircleShape).background(SURF).clickable(onClick = onClick), Alignment.Center) { Text(icon, fontSize = 18.sp) }
+    Box(Modifier.size(44.dp).clip(CircleShape).background(SURF).focusBorder(CircleShape).clickable(onClick = onClick), Alignment.Center) { Text(icon, fontSize = 18.sp) }
 }
 
 @Composable
 fun ToggleIcon(icon: String, on: Boolean, onClick: () -> Unit) {
-    Box(Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) ORANGE else Color.Transparent).clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 8.dp)) {
+    Box(Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) ORANGE else Color.Transparent).focusBorder().clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 8.dp)) {
         Text(icon, fontSize = 18.sp)
     }
 }
@@ -786,6 +797,7 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
     BackHandler(enabled = s != null) { if (Playback.fs) Playback.fs = false else { Playback.collapse(true); Nav.guide = false } }
     val sh = shown
     fun play(c: Item) = Playback.start(ctx, Play(listOf(src.url(c)), listOf(c.name), 0, c, live = true))
+    // encabezado que se oculta al bajar por la lista y reaparece al subir
     var headerVisible by remember { mutableStateOf(true) }
     val lsState = Nav.listState("LIVE")
     val atTop by remember { derivedStateOf { lsState.firstVisibleItemIndex == 0 && lsState.firstVisibleItemScrollOffset == 0 } }
@@ -840,7 +852,7 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                if (LocalWide.current) RoundBtn("🔍") { Nav.liveSearch = !Nav.liveSearch; if (!Nav.liveSearch) Nav.liveQuery = "" }
+                if (LocalWide.current || LocalLand.current) RoundBtn("🔍") { Nav.liveSearch = !Nav.liveSearch; if (!Nav.liveSearch) Nav.liveQuery = "" }
                 Spacer(Modifier.width(8.dp))
                 RoundBtn("⇅") { Nav.liveAz = !Nav.liveAz }
                 if (Store.mv.isNotEmpty()) { Spacer(Modifier.width(8.dp)); RoundBtn("▦") { onMulti() } }
@@ -855,12 +867,22 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
         } else if (sh.isEmpty()) {
             if (liveErr != null) ErrorBox(liveErr ?: "") { Nav.retry++ } else Text("No hay canales.", color = GRAY, modifier = Modifier.padding(16.dp))
         } else {
+            val gridCols = if (s == null && (LocalWide.current || LocalLand.current)) (LocalConfiguration.current.screenWidthDp / 380).coerceIn(2, 3) else 1
             LazyColumn(Modifier.fillMaxWidth().weight(1f), state = Nav.listState("LIVE")) {
-                itemsIndexed(sh) { idx, c ->
-                    if (s == null) ChannelCard(src, c, idx + 1) { play(c) }
-                    else ChannelCompact(src, c, c.id == s.id) { play(c) }
+                if (gridCols > 1) {
+                    itemsIndexed(sh.chunked(gridCols)) { ri, row ->
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                            row.forEachIndexed { ci, c -> ChannelCard(src, c, ri * gridCols + ci + 1, Modifier.weight(1f)) { play(c) } }
+                            repeat(gridCols - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                } else {
+                    itemsIndexed(sh) { idx, c ->
+                        if (s == null) ChannelCard(src, c, idx + 1) { play(c) }
+                        else ChannelCompact(src, c, c.id == s.id) { play(c) }
+                    }
                 }
-                item { Spacer(Modifier.height(100.dp)) }
+                item { Spacer(Modifier.height(if (gridCols > 1) 24.dp else 100.dp)) }
             }
         }
     }
@@ -883,11 +905,11 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
 @Composable
 fun CatRow(name: String, on: Boolean, onClick: () -> Unit) {
     Text(name, color = if (on) ORANGE else Color.White, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp))
+        modifier = Modifier.fillMaxWidth().focusBorder().clickable(onClick = onClick).padding(vertical = 12.dp))
 }
 
 @Composable
-fun ChannelCard(src: Source, c: Item, num: Int, onClick: () -> Unit) {
+fun ChannelCard(src: Source, c: Item, num: Int, mod: Modifier = Modifier, onClick: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     val progs by produceState<List<Prog>>(EpgCache.get(c.id) ?: emptyList(), c.id) {
         val cached = EpgCache.get(c.id)
@@ -898,41 +920,46 @@ fun ChannelCard(src: Source, c: Item, num: Int, onClick: () -> Unit) {
         }
     }
     val fav = Store.favs.any { it.kind == Kind.LIVE && it.id == c.id }
-    val now = progs.firstOrNull()
     val nowSec = System.currentTimeMillis() / 1000
-    val shape = RoundedCornerShape(20.dp)
+    // el programa que está al aire en este momento (no simplemente el primero de la lista)
+    val now = progs.firstOrNull { it.start <= nowSec && it.stop > nowSec } ?: progs.firstOrNull()
+    val next = now?.let { n -> progs.firstOrNull { it.start >= n.stop } }
+    val shape = RoundedCornerShape(16.dp)
     Column(
-        Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(shape).border(1.dp, LINE, shape)
-            .background(CARD).focusBorder().clickable(onClick = onClick).padding(14.dp)
+        mod.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth().clip(shape).border(1.dp, LINE, shape)
+            .background(CARD).focusBorder(shape).clickable(onClick = onClick).padding(10.dp)
     ) {
-        Row(verticalAlignment = Alignment.Top) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 AsyncImage(model = c.img, contentDescription = null, contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(84.dp).clip(RoundedCornerShape(16.dp)).background(CARD))
-                Text("$num", color = GRAY, fontSize = 12.sp)
+                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(CARD))
+                Text("$num", color = GRAY, fontSize = 10.sp)
             }
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(c.name.uppercase(), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(c.name.uppercase(), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (now != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(now.title, color = GRAY, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                        Spacer(Modifier.width(8.dp))
-                        Text(left(now, nowSec), color = GRAY, fontSize = 12.sp)
+                        Text("AHORA", color = ORANGE, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(6.dp))
+                        Text(now.title, color = GRAY, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        Spacer(Modifier.width(6.dp))
+                        Text(left(now, nowSec), color = GRAY, fontSize = 11.sp)
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(4.dp))
                     val frac = ((nowSec - now.start).toFloat() / (now.stop - now.start).coerceAtLeast(1)).coerceIn(0f, 1f)
                     LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().height(3.dp), color = ORANGE, trackColor = SEL)
+                    if (next != null) Text("${hm(next.start)}  ${next.title}", color = Color(0xFF8A8A8A), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
                 } else {
-                    Text("En vivo", color = ORANGE, fontSize = 13.sp)
+                    Text("En vivo", color = ORANGE, fontSize = 12.sp)
                 }
             }
             Column(horizontalAlignment = Alignment.End) {
-                FavHeart(fav, 28.dp) { Store.toggleFav(c) }
-                if (progs.size > 1) Text(if (open) "⌃" else "⌄", color = GRAY, fontSize = 20.sp, modifier = Modifier.clickable { open = !open }.padding(4.dp))
+                FavHeart(fav, 24.dp) { Store.toggleFav(c) }
+                if (progs.size > 1) Text(if (open) "⌃" else "⌄", color = GRAY, fontSize = 18.sp, modifier = Modifier.focusBorder().clickable { open = !open }.padding(4.dp))
             }
         }
-        if (open) progs.drop(1).forEach { Text("${hm(it.start)}   ${it.title}", color = GRAY, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
+        if (open && now != null) progs.filter { it.start >= now.stop }.drop(1).forEach { Text("${hm(it.start)}   ${it.title}", color = GRAY, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp)) }
     }
 }
 
@@ -995,11 +1022,13 @@ fun ChipBar(names: List<String>, selIndex: Int, onPick: (Int) -> Unit) {
             val on = i == selIndex
             Text(
                 n, color = if (on) Color.White else GRAY, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1,
-                modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) BLUE else SURF).clickable { onPick(i) }.padding(horizontal = 14.dp, vertical = 8.dp)
+                modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) BLUE else SURF).focusBorder().clickable { onPick(i) }.padding(horizontal = 14.dp, vertical = 8.dp)
             )
         }
     }
-}@Composable
+}
+
+@Composable
 fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Unit, onSearch: () -> Unit) {
     val ctx = LocalContext.current
     val cfg = LocalConfiguration.current
@@ -1024,8 +1053,10 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
     }
     val resume = Store.hist.filter { it.item.kind == kind }
     val favs = Store.favs.filter { it.kind == kind }
-    val cols = if (LocalWide.current) 6 else 3
-    val gw = ((cfg.screenWidthDp - 32 - 10 * (cols - 1)) / cols).dp
+    val cols = if (LocalWide.current) 6 else if (LocalLand.current) 5 else 3
+    val railW = if (LocalWide.current) 80 else if (LocalLand.current) 64 else 0
+    val gw = ((cfg.screenWidthDp - railW - 32 - 10 * (cols - 1)) / cols).dp
+    // encabezado que se oculta al bajar y reaparece al subir
     val shelfState = Nav.listState("${kind.name}|${chosen?.id ?: ""}")
     var headerOn by remember { mutableStateOf(true) }
     val atTop by remember(shelfState) { derivedStateOf { shelfState.firstVisibleItemIndex == 0 && shelfState.firstVisibleItemScrollOffset == 0 } }
@@ -1042,7 +1073,7 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
             Column {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(APP_NAME.uppercase(), fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp, color = BLUE)
-                    if (LocalWide.current) RoundBtn("🔍", onSearch)
+                    if (LocalWide.current || LocalLand.current) RoundBtn("🔍", onSearch)
                 }
                 if (list != null && list.isNotEmpty()) ChipBar(listOf("Todas") + list.map { it.name }, selIdx) { Nav.shelfCats[kind.name] = order[it] }
             }
@@ -1119,7 +1150,7 @@ fun ItemRow(title: String, list: List<Item>, onOpen: (Item) -> Unit, onLong: (()
                 title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = (if (onLong != null) Modifier.combinedClickable(onClick = {}, onLongClick = onLong) else Modifier).weight(1f)
             )
-            if (more) Text("Ver más ›", color = BLUE, fontSize = 13.sp, modifier = Modifier.clickable { onMore?.invoke() }.padding(4.dp))
+            if (more) Text("Ver más ›", color = BLUE, fontSize = 13.sp, modifier = Modifier.focusBorder().clickable { onMore?.invoke() }.padding(4.dp))
         }
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(if (more) list.take(6) else list.take(60)) { Poster(it, onOpen) }
@@ -1150,12 +1181,12 @@ fun ResumeRow(list: List<Hist>, onPlay: (Play) -> Unit) {
 @Composable
 fun Hero(media: Item, onOpen: (Item) -> Unit) {
     val wide = LocalWide.current
-    Box(Modifier.fillMaxWidth().height(if (wide) 360.dp else 420.dp)) {
+    Box(Modifier.fillMaxWidth().height(if (LocalLand.current) 190.dp else if (wide) 280.dp else 300.dp)) {
         AsyncImage(model = rememberImg(media), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to BG)))
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth(if (wide) 0.5f else 1f).padding(16.dp)) {
-            Text(media.name, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(12.dp))
+            Text(media.name, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(8.dp))
             Button(onClick = { onOpen(media) }, colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)) {
                 Text("▶  VER AHORA", fontWeight = FontWeight.Bold)
             }
@@ -1197,7 +1228,7 @@ fun DetailHero(media: Item, d: Detail?, rating: String, onBack: () -> Unit) {
         )
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.4f to Color.Transparent, 1f to BG)))
         Box(
-            Modifier.padding(top = 14.dp, start = 16.dp).size(48.dp).clip(CircleShape).background(Color(0x99000000)).clickable(onClick = onBack),
+            Modifier.padding(top = 14.dp, start = 16.dp).size(48.dp).clip(CircleShape).background(Color(0x99000000)).focusBorder(CircleShape).clickable(onClick = onBack),
             Alignment.Center
         ) { Text("←", color = Color.White, fontSize = 22.sp) }
         Row(Modifier.align(Alignment.BottomStart).padding(16.dp), verticalAlignment = Alignment.Bottom) {
@@ -1339,7 +1370,7 @@ fun Downloads(onPlay: (Play) -> Unit) {
     }
     val dlState = Nav.listState("DOWNLOADS")
     var headerOn by remember { mutableStateOf(true) }
-    val atTop by remember { derivedStateOf { dlState.firstVisibleItemIndex == 0 && dlState.firstVisibleItemScrollOffset == 0 } }
+    val atTop by remember(dlState) { derivedStateOf { dlState.firstVisibleItemIndex == 0 && dlState.firstVisibleItemScrollOffset == 0 } }
     val dlConn = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -1469,21 +1500,15 @@ fun Tile(url: String, name: String, active: Boolean, onClick: () -> Unit, onRemo
     }
 }
 
+
 @Composable
 fun PlayerSurface(modifier: Modifier, controller: Boolean = false, swipe: Boolean = false, fullscreen: Boolean = false, screenRatio: Float = 0f) {
     val ctx = LocalContext.current
-    val e = Playback.exo ?: Playback.player(ctx)
+    // no resucitar un reproductor al cerrar (antes se creaba uno nuevo vacío durante la recomposición)
+    val e = Playback.exo ?: (if (Playback.current != null) Playback.player(ctx) else null)
+    if (e == null) { Box(modifier.background(Color.Black)); return }
     AndroidView(
-        factory = { c ->
-            PlayerView(c).apply {
-                player = e
-                useController = false
-                keepScreenOn = true
-                isFocusable = true
-                isFocusableInTouchMode = true
-                requestFocus()
-            }
-        },
+        factory = { c -> PlayerView(c).apply { player = e; useController = false; keepScreenOn = true; setShutterBackgroundColor(android.graphics.Color.TRANSPARENT) } },
         update = {
             it.useController = false
             it.player = e
@@ -1560,6 +1585,9 @@ fun ChannelPanel(modifier: Modifier) {
     val curId = Playback.current?.item?.id
     val idx = list.indexOfFirst { it.id == curId }
     val state = rememberLazyListState(initialFirstVisibleItemIndex = (idx - 2).coerceAtLeast(0))
+    val curFocus = remember { FocusRequester() }
+    val tvMode = remember { isTv(ctx) }
+    LaunchedEffect(Unit) { if (tvMode) { delay(150); runCatching { curFocus.requestFocus() } } }
     Column(modifier.fillMaxHeight().width(300.dp).background(Color(0xF2000000))) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Canales", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -1570,7 +1598,8 @@ fun ChannelPanel(modifier: Modifier) {
                 val on = c.id == curId
                 Row(
                     Modifier.fillMaxWidth().background(if (on) SEL else Color.Transparent)
-                        .clickable { Playback.selectChannel(ctx, c) }.padding(horizontal = 12.dp, vertical = 8.dp),
+                        .then(if (on) Modifier.focusRequester(curFocus) else Modifier)
+                        .focusBorder().clickable { Playback.selectChannel(ctx, c) }.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("${i + 1}", color = GRAY, fontSize = 12.sp, modifier = Modifier.width(30.dp))
@@ -1592,6 +1621,7 @@ fun FullscreenView() {
     val out = Playback.minimizing
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
+    // t: 0 = tamaño mini, 1 = pantalla completa
     val t by animateFloatAsState(if (entered && !out) 1f else 0f, tween(300), label = "fsAnim")
     LaunchedEffect(out) { if (out) { delay(310); Playback.collapse() } }
     BoxWithConstraints(Modifier.fillMaxSize().background(BG)) {
@@ -1674,7 +1704,7 @@ fun LineIcon(ic: Ic, color: Color = Color.White, dp: Dp = 26.dp) {
 
 @Composable
 fun IconTap(ic: Ic, dp: Dp = 40.dp, onClick: () -> Unit) {
-    Box(Modifier.size(dp).clip(CircleShape).clickable(onClick = onClick), Alignment.Center) { LineIcon(ic, Color.White, dp * 0.62f) }
+    Box(Modifier.size(dp).clip(CircleShape).focusBorder(CircleShape).clickable(onClick = onClick), Alignment.Center) { LineIcon(ic, Color.White, dp * 0.62f) }
 }
 
 @Composable
@@ -1682,12 +1712,13 @@ fun CtlChip(label: String, onClick: () -> Unit) {
     Text(
         label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(horizontal = 3.dp).clip(RoundedCornerShape(16.dp)).background(Color(0x66000000))
-            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(16.dp)).clickable { Playback.tick++; onClick() }.padding(horizontal = 10.dp, vertical = 6.dp)
+            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(16.dp)).focusBorder().clickable { Playback.tick++; onClick() }.padding(horizontal = 10.dp, vertical = 6.dp)
     )
 }
 
 @Composable
 fun VBar(frac: Float, modifier: Modifier, width: Dp = 44.dp, icon: (@Composable () -> Unit)? = null, onChange: (Float) -> Unit) {
+    // estilo iPhone: pastilla ancha y redondeada, relleno blanco desde abajo y el icono dentro
     Box(
         modifier.width(width).clip(RoundedCornerShape(16.dp)).background(Color(0x66FFFFFF))
             .pointerInput(Unit) { detectTapGestures { o -> onChange(1f - (o.y / size.height).coerceIn(0f, 1f)) } }
@@ -1719,6 +1750,7 @@ fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: (
         while (Playback.ctrl) { vol = am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol; delay(500) }
     }
 
+    // capa de gestos: toque = mostrar/ocultar controles; deslizar arriba/abajo
     Box(
         Modifier.matchParentSize()
             .pointerInput(Unit) { detectTapGestures(onTap = { Playback.ctrl = !Playback.ctrl; Playback.tick++ }) }
@@ -1754,10 +1786,12 @@ fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: (
                 CircBtn(Icons.Rounded.RiCc, "Subtítulos", 34.dp) { showTracks = true }
                 if (onClose != null) { Spacer(Modifier.width(6.dp)); CircBtn(Icons.Rounded.RiClose, "Cerrar", 34.dp) { onClose() } }
             }
+            // brillo (izquierda)
             Column(Modifier.align(Alignment.CenterStart).padding(start = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 VBar(bright, Modifier.height(if (full) 110.dp else 72.dp), width = if (full) 44.dp else 36.dp,
                     icon = { LineIcon(Ic.SUN, Color(0xFF2C2C2E), 18.dp) }) { Playback.bright = it.coerceIn(0.02f, 1f); Playback.tick++ }
             }
+            // volumen (derecha)
             Column(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 VBar(vol, Modifier.height(if (full) 110.dp else 72.dp), width = if (full) 44.dp else 36.dp,
                     icon = { LineIcon(Ic.VOL, Color(0xFF2C2C2E), 18.dp) }) {
@@ -1766,18 +1800,20 @@ fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: (
                     Playback.tick++
                 }
             }
-            Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                CircBtn(Icons.Rounded.RiPrev, "Anterior", 44.dp, ring = LRed) { miniSkip(ctx, -1) }
-                if (!live) CircBtn(Icons.Rounded.RiBack10, "Retroceder", 40.dp) { e?.seekTo((e.currentPosition - 10_000L).coerceAtLeast(0L)) }
+            // controles centrales (mismo estilo que pantalla completa)
+            Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircBtn(Icons.Rounded.RiPrev, "Anterior", 34.dp, ring = LRed) { miniSkip(ctx, -1) }
+                if (!live) CircBtn(Icons.Rounded.RiBack10, "Retroceder", 32.dp) { e?.seekTo((e.currentPosition - 10_000L).coerceAtLeast(0L)) }
                 CircBtn(
-                    if (Playback.wantPlay) Icons.Rounded.RiPause else Icons.Rounded.RiPlay, "Reproducir o pausar", 60.dp,
+                    if (Playback.wantPlay) Icons.Rounded.RiPause else Icons.Rounded.RiPlay, "Reproducir o pausar", 50.dp,
                     ring = Color.Transparent, bg = LPlayBg
                 ) { e?.let { it.playWhenReady = !it.playWhenReady } }
-                if (!live) CircBtn(Icons.Rounded.RiFwd10, "Adelantar", 40.dp) {
+                if (!live) CircBtn(Icons.Rounded.RiFwd10, "Adelantar", 32.dp) {
                     e?.let { pl -> val t = pl.currentPosition + 10_000L; pl.seekTo(if (pl.duration > 0) t.coerceAtMost(pl.duration) else t) }
                 }
-                CircBtn(Icons.Rounded.RiNext, "Siguiente", 44.dp, ring = LRed) { miniSkip(ctx, 1) }
+                CircBtn(Icons.Rounded.RiNext, "Siguiente", 34.dp, ring = LRed) { miniSkip(ctx, 1) }
             }
+            // barra de progreso (películas y episodios)
             if (!live && e != null) {
                 var pos by remember { mutableStateOf(0L) }
                 var dur by remember { mutableStateOf(0L) }
@@ -1788,10 +1824,7 @@ fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: (
                         delay(500)
                     }
                 }
-                Row(
-                    Modifier.align(Alignment.BottomCenter).widthIn(max = 560.dp).fillMaxWidth().padding(start = 16.dp, end = 52.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 12.dp, end = 52.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(fmtTime(pos), color = Color.White, fontSize = 11.sp)
                     Slider(
                         value = if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f,
@@ -1813,7 +1846,7 @@ fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: (
 
 @Composable
 fun TrackRow(label: String, on: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().focusBorder().clickable(enabled = enabled, onClick = onClick).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(if (on) "●" else "○", color = if (on) ORANGE else GRAY)
         Spacer(Modifier.width(10.dp))
         Text(label, color = if (enabled) Color.White else Color(0xFF666666), maxLines = 2)
@@ -1895,49 +1928,17 @@ fun miniSkip(ctx: android.content.Context, d: Int) {
 
 @Composable
 fun MiniBtn(label: String, big: Boolean = false, onClick: () -> Unit) {
-    Box(Modifier.size(if (big) 46.dp else 38.dp).clip(CircleShape).background(Color(0x77000000)).clickable(onClick = onClick), Alignment.Center) {
+    Box(Modifier.size(if (big) 46.dp else 38.dp).clip(CircleShape).background(Color(0x77000000)).focusBorder(CircleShape).clickable(onClick = onClick), Alignment.Center) {
         Text(label, color = Color.White, fontSize = if (big) 22.sp else 17.sp)
     }
 }
 
+/**
+ * Ventana flotante. Si viene de minimizar (intro = true) el MISMO video se encoge hasta su sitio:
+ * no se cambia de vista al terminar la animación, y por eso ya no parpadea.
+ */
 @Composable
-fun MinimizeOverlay(onDone: () -> Unit) {
-    val cfg = LocalConfiguration.current
-    val d = LocalDensity.current.density
-    val sw = cfg.screenWidthDp * d
-    val sh = cfg.screenHeightDp * d
-    val minW = 160f
-    val maxW = minOf(380f, cfg.screenWidthDp - 16f).coerceAtLeast(minW)
-    val wDp = (Nav.miniW ?: 240f).coerceIn(minW, maxW)
-    val mw = wDp * d
-    val mh = mw * 9f / 16f
-    val tgt = Nav.miniPos ?: Offset(sw - mw - 16f * d, sh - mh - 96f * d)
-    val tx = tgt.x.coerceIn(0f, (sw - mw).coerceAtLeast(0f))
-    val ty = tgt.y.coerceIn(0f, (sh - mh).coerceAtLeast(0f))
-    val startW = minOf(sw, 680f * d)
-    val startX = (sw - startW) / 2f
-    val t = remember { androidx.compose.animation.core.Animatable(0f) }
-    LaunchedEffect(Unit) {
-        t.animateTo(1f, tween(340, easing = androidx.compose.animation.core.FastOutSlowInEasing))
-        onDone()
-    }
-    val k = t.value
-    val w = startW + (mw - startW) * k
-    val x = startX + (tx - startX) * k
-    val y = 0f + (ty - 0f) * k
-    val r = (14f * k).dp
-    Box(Modifier.fillMaxSize()) {
-        Box(
-            Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }
-                .width((w / d).dp).aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(r)).background(Color.Black)
-                .border(1.dp, LINE.copy(alpha = k), RoundedCornerShape(r))
-        ) { PlayerSurface(Modifier.fillMaxSize(), controller = false) }
-    }
-}
-
-@Composable
-fun MiniPlayer(onExpand: () -> Unit) {
+fun MiniPlayer(intro: Boolean, onExpand: () -> Unit) {
     val e = Playback.exo ?: return
     val ctx = LocalContext.current
     val cfg = LocalConfiguration.current
@@ -1950,18 +1951,34 @@ fun MiniPlayer(onExpand: () -> Unit) {
     val mw = wDp * d
     val mh = mw * 9f / 16f
     var pos by remember { mutableStateOf(Nav.miniPos ?: Offset(sw - mw - 16f * d, sh - mh - 96f * d)) }
-    val fromAnim = remember { Playback.miniFromAnim.also { Playback.miniFromAnim = false } }
+    val fromAnim = remember { intro }
+    val k = remember { androidx.compose.animation.core.Animatable(if (fromAnim) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        if (fromAnim) {
+            k.animateTo(1f, tween(340, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+            Playback.miniAnim = false
+        }
+    }
     val vis = remember { MutableTransitionState(fromAnim).apply { targetState = true } }
     var show by remember { mutableStateOf(!fromAnim) }
     var tick by remember { mutableStateOf(0) }
     LaunchedEffect(show, tick) { if (show) { delay(3000); show = false } }
     val px = pos.x.coerceIn(0f, (sw - mw).coerceAtLeast(0f))
     val py = pos.y.coerceIn(0f, (sh - mh).coerceAtLeast(0f))
+    val kv = k.value
+    val startW = minOf(sw, 680f * d)
+    val startX = (sw - startW) / 2f
+    val curW = startW + (mw - startW) * kv
+    val curX = startX + (px - startX) * kv
+    val curY = py * kv
+    val shape = RoundedCornerShape((14f * kv).dp)
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(
             visibleState = vis,
-            modifier = Modifier.offset { IntOffset(px.roundToInt(), py.roundToInt()) }.pointerInput(sw, sh, maxW) {
+            modifier = Modifier.offset { IntOffset(curX.roundToInt(), curY.roundToInt()) }.pointerInput(sw, sh, maxW) {
+                // un dedo = mover, dos dedos = agrandar o achicar
                 detectTransformGestures { _, pan, zoom, _ ->
+                    if (k.value < 1f) return@detectTransformGestures
                     val nw = (wDp * zoom).coerceIn(minW, maxW)
                     val nmw = nw * d
                     val nmh = nmw * 9f / 16f
@@ -1978,12 +1995,12 @@ fun MiniPlayer(onExpand: () -> Unit) {
             enter = if (fromAnim) androidx.compose.animation.EnterTransition.None else fadeIn() + scaleIn(initialScale = 0.5f, transformOrigin = TransformOrigin(1f, 1f))
         ) {
             Box(
-                Modifier.width(wDp.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(Color.Black)
-                    .border(1.dp, LINE, RoundedCornerShape(14.dp))
+                Modifier.width((curW / d).dp).aspectRatio(16f / 9f).clip(shape).background(Color.Black)
+                    .border(1.dp, LINE.copy(alpha = kv), shape)
             ) {
                 PlayerSurface(Modifier.fillMaxSize(), controller = false)
-                Box(Modifier.fillMaxSize().clickable { if (!show) show = true else onExpand() })
-                AnimatedVisibility(visible = show, modifier = Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
+                Box(Modifier.fillMaxSize().focusBorder(shape).clickable { if (k.value >= 1f) { if (!show) show = true else onExpand() } })
+                AnimatedVisibility(visible = show && kv >= 1f, modifier = Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
                     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x88000000), Color(0x33000000), Color(0xCC000000))))) {
                         Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             CircBtn(Icons.Rounded.RiPrev, "Anterior", 30.dp, ring = LRed) { tick++; miniSkip(ctx, -1) }
@@ -2019,11 +2036,12 @@ fun GenericExpanded() {
     }
 }
 
+
 @Composable
 fun GlassButton(text: String, modifier: Modifier = Modifier, compact: Boolean = false, onClick: () -> Unit) {
     val shape = RoundedCornerShape(if (compact) 20.dp else 26.dp)
     Box(
-        modifier.clip(shape).background(Color(0x1FFFFFFF)).border(1.dp, Color(0x40FFFFFF), shape).clickable(onClick = onClick)
+        modifier.clip(shape).background(Color(0x1FFFFFFF)).border(1.dp, Color(0x40FFFFFF), shape).focusBorder().clickable(onClick = onClick)
             .padding(horizontal = if (compact) 12.dp else 18.dp, vertical = if (compact) 7.dp else 11.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -2035,7 +2053,7 @@ fun GlassButton(text: String, modifier: Modifier = Modifier, compact: Boolean = 
 fun DownloadButton(label: String?, modifier: Modifier = Modifier, compact: Boolean = false, onClick: () -> Unit) {
     val shape = RoundedCornerShape(if (compact) 20.dp else 26.dp)
     Row(
-        modifier.clip(shape).background(Color(0x1FFFFFFF)).border(1.dp, Color(0x40FFFFFF), shape).clickable(onClick = onClick)
+        modifier.clip(shape).background(Color(0x1FFFFFFF)).border(1.dp, Color(0x40FFFFFF), shape).focusBorder().clickable(onClick = onClick)
             .padding(horizontal = if (label == null) 10.dp else 16.dp, vertical = if (compact) 8.dp else 11.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -2060,6 +2078,8 @@ fun VolumePill(modifier: Modifier) {
     }
 }
 
+
+/** Si el proveedor no trae carátula, o repite la misma imagen en varios títulos, la busca en línea. */
 @Composable
 fun rememberImg(media: Item): String {
     val bad = media.kind != Kind.LIVE && Store.onlinePosters() && (media.img.isBlank() || ImgFix.isPlaceholder(media.img))
