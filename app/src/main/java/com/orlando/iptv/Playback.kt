@@ -36,13 +36,14 @@ object Nav {
     var guide by mutableStateOf(false)
     var navExpanded by mutableStateOf(true)
     var retry by mutableStateOf(0)
+    var backSec: Section? = null   // sección a la que volver al minimizar un canal en vivo
     var miniPos: androidx.compose.ui.geometry.Offset? = null
     var miniW: Float? = null
     val shelfCats = mutableStateMapOf<String, String>()
     private val states = HashMap<String, LazyListState>()
     fun listState(k: String): LazyListState = states.getOrPut(k) { LazyListState() }
     fun reset() {
-        sec = Section.LIVE; searching = false; searchQ = ""; liveCat = null; liveQuery = ""; liveSearch = false; liveAz = false; guide = false; navExpanded = true; shelfCats.clear(); miniPos = null; miniW = null
+        sec = Section.LIVE; searching = false; searchQ = ""; liveCat = null; liveQuery = ""; liveSearch = false; liveAz = false; guide = false; navExpanded = true; shelfCats.clear(); miniPos = null; miniW = null; backSec = null
         states.clear()
     }
 }
@@ -58,6 +59,7 @@ object Playback {
     var note by mutableStateOf("")
     var plot by mutableStateOf("")
     var minimizing by mutableStateOf(false)
+    var miniAnim by mutableStateOf(false)   // animación de encogerse hacia la ventana flotante
     var dragT by mutableStateOf(0f)   // 0 = pantalla completa, 1 = mini (arrastre tipo YouTube)
     var banner by mutableStateOf("")
     var resize by mutableStateOf(0)
@@ -128,14 +130,22 @@ object Playback {
         appCtx = c.applicationContext
         curIndex = p.index
         current = p
-        if (expand) expanded = true
+        if (expand) {
+            if (p.live && Nav.sec != Section.LIVE) Nav.backSec = Nav.sec
+            expanded = true
+        }
         startSvc(c.applicationContext)
         checkNext()
     }
 
     fun minimize() { ctrl = false; minimizing = true }
 
-    fun collapse() { expanded = false; fs = false; chanList = false; minimizing = false; dragT = 0f }
+    /** Minimiza a la ventana flotante y regresa a la sección donde estabas. */
+    fun collapse(animate: Boolean = false) {
+        if (current?.live == true) { Nav.backSec?.let { Nav.sec = it }; Nav.backSec = null }
+        miniAnim = animate && current != null
+        expanded = false; fs = false; chanList = false; minimizing = false; dragT = 0f
+    }
 
     fun cycleResize() {
         resize = (resize + 1) % 4
@@ -226,6 +236,7 @@ object Playback {
         exo?.release(); exo = null
         appCtx?.let { it.stopService(Intent(it, PlaybackService::class.java)) }
         svcOn = false
+        Nav.backSec = null; miniAnim = false
         current = null; plot = ""; minimizing = false; dragT = 0f; expanded = false; fs = false; chanList = false; playing = false; note = ""; banner = ""; nextPrompt = null; bright = -1f; buffering = false
     }
 }

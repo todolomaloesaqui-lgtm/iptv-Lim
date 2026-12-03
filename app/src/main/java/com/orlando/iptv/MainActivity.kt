@@ -238,6 +238,7 @@ fun App() {
             }
         }
     }
+    LaunchedEffect(fsNow, multi) { if ((fsNow || multi) && Playback.miniAnim) Playback.miniAnim = false }
     val playerUi = cur != null && (Playback.expanded || fsNow)
     LaunchedEffect(Playback.bright, playerUi) {
         val w = act?.window
@@ -248,7 +249,7 @@ fun App() {
     BackHandler(enabled = Playback.chanList || Playback.fs || Playback.expanded || detail != null || multi) {
         if (Playback.chanList) Playback.chanList = false
         else if (Playback.fs) Playback.fs = false
-        else if (Playback.expanded) Playback.collapse()
+        else if (Playback.expanded) Playback.collapse(true)
         else if (detail != null) detail = null
         else multi = false
     }
@@ -267,7 +268,7 @@ fun App() {
                 } else if (multi) {
                     Multiview(s) { multi = false }
                 } else if (dm != null && !liveOpen) {
-                    DetailScreen(s, dm) { if (Playback.expanded) Playback.collapse() else detail = null }
+                    DetailScreen(s, dm) { if (Playback.expanded) Playback.collapse(true) else detail = null }
                 } else if (cur != null && Playback.expanded && !cur.live) {
                     GenericExpanded()
                 } else {
@@ -279,8 +280,15 @@ fun App() {
                         { Playback.stop(); Store.clearApiCache(); Nav.reset(); src = Store.loadSource() }
                     ) { Playback.stop(); Store.logout(); Nav.reset(); src = null } }
                 }
-                if (s != null && cur != null && !Playback.expanded && !AppState.inPip && !fsNow && !multi) {
-                    MiniPlayer { if (cur.live) detail = null; Playback.expanded = true }
+                if (s != null && cur != null && !Playback.expanded && !Playback.miniAnim && !AppState.inPip && !fsNow && !multi) {
+                    MiniPlayer {
+                        // al expandir un canal en vivo recordamos la sección actual para volver a ella al minimizar
+                        if (cur.live && Nav.sec != Section.LIVE) Nav.backSec = Nav.sec
+                        Playback.expanded = true
+                    }
+                }
+                if (s != null && cur != null && Playback.miniAnim && !fsNow && !AppState.inPip && !multi) {
+                    MinimizeOverlay { Playback.miniAnim = false }
                 }
             }
         }
@@ -688,7 +696,7 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
     val order = listOf<String?>(null, "FAV") + cats.map { it.id }
     val cur = Playback.current
     val s: Item? = if (Playback.expanded && cur != null && cur.live) cur.item else null
-    BackHandler(enabled = s != null) { if (Playback.fs) Playback.fs = false else { Playback.collapse(); Nav.guide = false } }
+    BackHandler(enabled = s != null) { if (Playback.fs) Playback.fs = false else { Playback.collapse(true); Nav.guide = false } }
     val sh = shown
     fun play(c: Item) = Playback.start(ctx, Play(listOf(src.url(c)), listOf(c.name), 0, c, live = true))
     // encabezado que se oculta al bajar por la lista y reaparece al subir
@@ -706,7 +714,7 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
     }
     Column(Modifier.fillMaxSize().nestedScroll(headerConn)) {
         if (s != null) {
-            VideoArea(onCollapse = { Playback.collapse(); Nav.guide = false })
+            VideoArea(onCollapse = { Playback.collapse(true); Nav.guide = false })
             val num = (sh?.indexOfFirst { it.id == s.id } ?: -1) + 1
             Row(Modifier.fillMaxWidth().background(Color(0xFF140707)).padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (num > 0) {
@@ -934,13 +942,29 @@ fun Shelf(src: Source, kind: Kind, onOpen: (Item) -> Unit, onPlay: (Play) -> Uni
     val favs = Store.favs.filter { it.kind == kind }
     val cols = if (LocalWide.current) 6 else 3
     val gw = ((cfg.screenWidthDp - 32 - 10 * (cols - 1)) / cols).dp
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(APP_NAME.uppercase(), fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp, color = BLUE)
-            if (LocalWide.current) RoundBtn("🔍", onSearch)
+    // encabezado que se oculta al bajar y reaparece al subir
+    val shelfState = Nav.listState("${kind.name}|${chosen?.id ?: ""}")
+    var headerOn by remember { mutableStateOf(true) }
+    val atTop by remember(shelfState) { derivedStateOf { shelfState.firstVisibleItemIndex == 0 && shelfState.firstVisibleItemScrollOffset == 0 } }
+    val shelfConn = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < -8f) headerOn = false else if (available.y > 8f) headerOn = true
+                return Offset.Zero
+            }
         }
-        if (list != null && list.isNotEmpty()) ChipBar(listOf("Todas") + list.map { it.name }, selIdx) { Nav.shelfCats[kind.name] = order[it] }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = Nav.listState("${kind.name}|${chosen?.id ?: ""}")) {
+    }
+    Column(Modifier.fillMaxSize().nestedScroll(shelfConn)) {
+        AnimatedVisibility(visible = headerOn || atTop, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Column {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(APP_NAME.uppercase(), fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp, color = BLUE)
+                    if (LocalWide.current) RoundBtn("🔍", onSearch)
+                }
+                if (list != null && list.isNotEmpty()) ChipBar(listOf("Todas") + list.map { it.name }, selIdx) { Nav.shelfCats[kind.name] = order[it] }
+            }
+        }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = shelfState) {
             if (chosen == null) {
                 if (resume.isNotEmpty()) item { ResumeRow(resume, onPlay) }
                 if (favs.isNotEmpty()) item { ItemRow("Mis favoritos", favs, onOpen) }
@@ -1230,8 +1254,22 @@ fun Downloads(onPlay: (Play) -> Unit) {
             delay(1000)
         }
     }
-    LazyColumn(Modifier.fillMaxSize()) {
-        item { Text("Descargas", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(16.dp)) }
+    val dlState = Nav.listState("DOWNLOADS")
+    var headerOn by remember { mutableStateOf(true) }
+    val atTop by remember(dlState) { derivedStateOf { dlState.firstVisibleItemIndex == 0 && dlState.firstVisibleItemScrollOffset == 0 } }
+    val dlConn = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < -8f) headerOn = false else if (available.y > 8f) headerOn = true
+                return Offset.Zero
+            }
+        }
+    }
+    Column(Modifier.fillMaxSize().nestedScroll(dlConn)) {
+    AnimatedVisibility(visible = headerOn || atTop, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        Text("Descargas", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(16.dp))
+    }
+    LazyColumn(Modifier.fillMaxWidth().weight(1f), state = dlState) {
         if (list.isEmpty()) item { Text("Aún no hay descargas. Abre una película o episodio y toca ⬇.", color = GRAY, modifier = Modifier.padding(16.dp)) }
         items(list) { d ->
             val title = String(d.request.data)
@@ -1257,6 +1295,7 @@ fun Downloads(onPlay: (Play) -> Unit) {
             }
         }
         item { Spacer(Modifier.height(100.dp)) }
+    }
     }
 }
 
@@ -1775,6 +1814,42 @@ fun MiniBtn(label: String, big: Boolean = false, onClick: () -> Unit) {
     }
 }
 
+/** Animación tipo YouTube: el video se encoge desde arriba hasta la ventana flotante sin salir de la sección. */
+@Composable
+fun MinimizeOverlay(onDone: () -> Unit) {
+    val cfg = LocalConfiguration.current
+    val d = LocalDensity.current.density
+    val sw = cfg.screenWidthDp * d
+    val sh = cfg.screenHeightDp * d
+    val minW = 160f
+    val maxW = minOf(380f, cfg.screenWidthDp - 16f).coerceAtLeast(minW)
+    val wDp = (Nav.miniW ?: 240f).coerceIn(minW, maxW)
+    val mw = wDp * d
+    val mh = mw * 9f / 16f
+    val tgt = Nav.miniPos ?: Offset(sw - mw - 16f * d, sh - mh - 96f * d)
+    val tx = tgt.x.coerceIn(0f, (sw - mw).coerceAtLeast(0f))
+    val ty = tgt.y.coerceIn(0f, (sh - mh).coerceAtLeast(0f))
+    val startW = minOf(sw, 680f * d)
+    val startX = (sw - startW) / 2f
+    val t = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) {
+        t.animateTo(1f, tween(340, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+        onDone()
+    }
+    val k = t.value
+    val w = startW + (mw - startW) * k
+    val x = startX + (tx - startX) * k
+    val y = 0f + (ty - 0f) * k
+    val r = (14f * k).dp
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }
+                .width((w / d).dp).aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(r)).background(Color.Black)
+        ) { PlayerSurface(Modifier.fillMaxSize(), controller = false) }
+    }
+}
+
 @Composable
 fun MiniPlayer(onExpand: () -> Unit) {
     val e = Playback.exo ?: return
@@ -1849,7 +1924,7 @@ fun MiniPlayer(onExpand: () -> Unit) {
 @Composable
 fun GenericExpanded() {
     Column(Modifier.fillMaxSize()) {
-        VideoArea(onCollapse = { Playback.collapse() })
+        VideoArea(onCollapse = { Playback.collapse(true) })
         Column(Modifier.padding(16.dp)) {
             Text(Playback.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(16.dp))
