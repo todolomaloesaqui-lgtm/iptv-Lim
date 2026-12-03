@@ -100,6 +100,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
@@ -1639,7 +1640,15 @@ fun FullscreenView() {
     val live = cur != null && cur.live
     val out = Playback.minimizing
     var entered by remember { mutableStateOf(Playback.rotatedRecently(1500L)) }
-    LaunchedEffect(Unit) { entered = true }
+    val rotAnim = remember { androidx.compose.animation.core.Animatable(if (Playback.fs && !Playback.rotatedRecently(1500L)) -90f else 0f) }
+    val scaleAnim = remember { androidx.compose.animation.core.Animatable(if (Playback.fs && !Playback.rotatedRecently(1500L)) 0.75f else 1f) }
+    LaunchedEffect(Unit) {
+        entered = true
+        if (Playback.fs) {
+            launch { rotAnim.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.84f, stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow)) }
+            launch { scaleAnim.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.84f, stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow)) }
+        }
+    }
     // t: 0 = tamaño mini, 1 = pantalla completa
     val t by animateFloatAsState(if (entered && !out) 1f else 0f, tween(300), label = "fsAnim")
     LaunchedEffect(out) { if (out) { delay(310); Playback.collapse() } }
@@ -1649,6 +1658,11 @@ fun FullscreenView() {
         val f = 0.3f + 0.7f * tt
         Box(
             Modifier.align(if (Playback.dragT > 0f) Alignment.TopCenter else Alignment.BottomEnd).fillMaxWidth(f).fillMaxHeight(f)
+                .graphicsLayer {
+                    rotationZ = rotAnim.value
+                    scaleX = scaleAnim.value
+                    scaleY = scaleAnim.value
+                }
                 .clip(RoundedCornerShape((16f * (1f - tt)).dp)).background(Color.Black)
         ) {
             PlayerSurface(Modifier.fillMaxSize(), fullscreen = true, screenRatio = ratio)
@@ -1795,10 +1809,16 @@ fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: (
 
     AnimatedVisibility(visible = Playback.ctrl, modifier = Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
         Box(Modifier.fillMaxSize().background(Color(0x66000000))) {
-            Text(
-                Playback.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 14.dp, end = 170.dp)
-            )
+            Row(
+                Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 6.dp, end = 170.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                BackCircle(34.dp) { onCollapse() }
+                Text(
+                    Playback.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
             Row(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (full && live && Playback.channels.isNotEmpty()) CtlChip("☰ Canales") { Playback.chanList = true }
                 if (full) CtlChip("⤢ " + RESIZE_LABELS[Playback.resize]) { Playback.cycleResize() }
