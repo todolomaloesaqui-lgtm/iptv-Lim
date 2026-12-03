@@ -15,7 +15,7 @@ import android.view.KeyEvent
  *    (arriba/abajo = cambiar de canal, izquierda/derecha = buscar o lista de canales, OK = mostrar controles).
  *  - Controles visibles o cualquier otra pantalla: el D-pad mueve el foco del sistema (Compose).
  *  - Gamepad: A = OK, B = Atrás, X = formato de imagen, Y/Select = mostrar controles, L1/R1 = anterior/siguiente, Start = play/pausa.
- *  - Números 0-9 en TV en vivo: salto directo al canal.
+ *  - Números 0-9 en TV en vivo (lista de canales o con video, no en buscadores): salto directo al canal.
  */
 object RemoteControl {
     private val handler = Handler(Looper.getMainLooper())
@@ -52,7 +52,22 @@ object RemoteControl {
         return handled
     }
 
+    private fun digitOf(code: Int) = when (code) {
+        in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> code - KeyEvent.KEYCODE_0
+        in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> code - KeyEvent.KEYCODE_NUMPAD_0
+        else -> -1
+    }
+
+    /** Los números solo cambian de canal en TV en vivo, y nunca mientras se escribe en un buscador. */
+    private fun digitsAllowed(): Boolean {
+        if (Playback.src == null || Nav.searching || Nav.liveSearch || AppState.multi) return false
+        val cur = Playback.current
+        return if (cur != null) cur.live else Nav.sec == Section.LIVE
+    }
+
     private fun onDown(ctx: Context, code: Int, ev: KeyEvent): Boolean {
+        val d = digitOf(code)
+        if (d >= 0 && digitsAllowed()) { if (ev.repeatCount == 0) addDigit(ctx, d); return true }
         val cur = Playback.current ?: return false
         val e = Playback.exo
         val live = cur.live
@@ -82,16 +97,6 @@ object RemoteControl {
 
         // 3) Con la lista de canales abierta, el foco del sistema navega por ella
         if (Playback.chanList) return false
-
-        // 4) Números: salto directo a un canal
-        if (live) {
-            val d = when (code) {
-                in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> code - KeyEvent.KEYCODE_0
-                in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> code - KeyEvent.KEYCODE_NUMPAD_0
-                else -> -1
-            }
-            if (d >= 0) { if (first) addDigit(ctx, d); return true }
-        }
 
         // 5) Controles visibles: el D-pad mueve el foco entre botones
         if (Playback.ctrl) return false
@@ -132,7 +137,7 @@ object RemoteControl {
         appCtx = ctx
         if (digits.length >= 4) digits = ""
         digits += d
-        Playback.banner = "Canal: $digits"
+        notify(ctx, "Canal: $digits")
         handler.removeCallbacks(commit)
         handler.postDelayed(commit, 1500)
     }
@@ -142,6 +147,20 @@ object RemoteControl {
         digits = ""
         val ctx = appCtx ?: return
         val list = Playback.channels
-        if (n in 1..list.size) Playback.selectChannel(ctx, list[n - 1]) else Playback.banner = "No existe el canal $n"
+        if (n !in 1..list.size) { notify(ctx, "No existe el canal $n"); return }
+        val ch = list[n - 1]
+        if (Playback.current?.live == true) {
+            Playback.selectChannel(ctx, ch)
+        } else {
+            val s = Playback.src ?: return
+            Playback.start(ctx, Play(listOf(s.url(ch)), listOf(ch.name), 0, ch, live = true))
+            Playback.banner = "$n   ${ch.name}"
+        }
+    }
+
+    /** Con video visible se avisa sobre la imagen; en la lista, con un aviso breve. */
+    private fun notify(ctx: Context, text: String) {
+        if (Playback.current != null && (AppState.fsNow || Playback.expanded)) Playback.banner = text
+        else android.widget.Toast.makeText(ctx, text, android.widget.Toast.LENGTH_SHORT).show()
     }
 }

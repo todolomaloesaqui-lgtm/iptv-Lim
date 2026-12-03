@@ -134,7 +134,7 @@ fun App() {
     var multi by remember { mutableStateOf(false) }
     val cur = Playback.current
     val fsNow = cur != null && (Playback.fs || (landscapePhone && Playback.expanded))
-    SideEffect { Playback.src = src; AppState.fsNow = fsNow }
+    SideEffect { Playback.src = src; AppState.fsNow = fsNow; AppState.multi = multi }
     LaunchedEffect(cur != null) { if (cur != null) while (true) { delay(5000); Playback.saveHist() } }
     LaunchedEffect(Playback.fs) {
         act?.requestedOrientation = if (Playback.fs) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED

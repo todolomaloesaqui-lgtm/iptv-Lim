@@ -35,6 +35,8 @@ object AppState {
     var fsNow by mutableStateOf(false)
     /** true cuando el usuario está navegando con mando/teclado en vez de con el dedo. */
     var keyNav by mutableStateOf(false)
+    /** Pantalla Multiview abierta (los números del mando no deben cambiar de canal). */
+    var multi by mutableStateOf(false)
 }
 
 object EpgCache {
