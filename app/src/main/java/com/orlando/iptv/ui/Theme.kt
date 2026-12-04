@@ -144,3 +144,7 @@ fun Modifier.focusBorder(shape: androidx.compose.ui.graphics.Shape = RoundedCorn
         .background(if (f) Color(0x26FFFFFF) else Color.Transparent, shape)
         .border(2.dp, if (f) Color.White else Color.Transparent, shape)
 }
+
+/** true si el dispositivo es una Android TV real. */
+fun isTv(c: android.content.Context) =
+    (c.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION

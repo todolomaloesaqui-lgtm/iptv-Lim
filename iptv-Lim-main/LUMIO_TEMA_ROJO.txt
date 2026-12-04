@@ -1,5 +1,0 @@
-LUMIO — Tema rojo/negro
-
-Se actualizó la paleta de acentos de la interfaz: selección, botones activos, navegación, etiquetas, indicadores de progreso y acentos del reproductor usan rojo LUMIO. Se conservaron los fondos oscuros, texto blanco/gris, layouts y lógica de navegación/reproducción.
-
-No se ejecutó compilación Gradle en este entorno. El proyecto debe compilarse mediante GitHub Actions al subir estos archivos.

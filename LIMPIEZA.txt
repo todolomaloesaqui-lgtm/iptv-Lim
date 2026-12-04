@@ -1,0 +1,28 @@
+LIMPIEZA DEL PROYECTO (declaraciones duplicadas)
+
+Problema: MainActivity.kt (~2100 lineas) contenia una copia vieja de toda la app, y
+App.kt / ui/ / player/ / data/ tenian la version separada, todas en el mismo paquete
+com.orlando.iptv -> unas 70 "Redeclaration".
+
+Que se hizo
+- MainActivity.kt ahora solo contiene la clase MainActivity (la actividad).
+  Las teclas del control remoto las maneja player/RemoteControl.kt (remap + dispatch).
+- Se borro Playback.kt y PlaybackService.kt de la raiz. Queda solo player/.
+- player/Playback.kt: fusionado. Conserva el giro de pantalla (rot, rotDir, rotating,
+  toPortrait, rotateToPortrait) y suma lo de la copia de la raiz (CrashLog en el
+  arranque del servicio, startForegroundService, lastRot, miniAnim, dragT,
+  backSec, collapse(animate), exitFullscreen).
+- player/PlaybackService.kt: se uso la version de la raiz (llama a startForeground a
+  tiempo; la de player/ podia cerrar la app a los ~10 s).
+- ui/Theme.kt: se agrego isTv(), que usa Playback.exitFullscreen.
+- release-apk.yml: ya no usa ./gradlew (no existe); usa Gradle 8.9 como build.yml.
+- Se quitaron LUMIO-v2-fix3/ e iptv-Lim-main/ (copias que no se compilaban).
+
+Que se descarto del monolito (el codigo separado no lo usa)
+- Colores dinamicos Monet (applyMonet/lumioScheme, ONACC/SURF/LINE/SEL/PLAYBG),
+  LocalLand, HomeDashboard/HomeShortcut/LandscapeRail, ErrorBox, rememberImg/ImgFix.
+  Si quieres alguno, hay que portarlo aparte.
+
+Verificacion: NO se compilo (sin SDK de Android ni red). Solo analisis estatico:
+no quedan declaraciones duplicadas y no hay referencias sin definir segun una
+revision heuristica. Compila con build.yml en GitHub Actions y revisa el log.
