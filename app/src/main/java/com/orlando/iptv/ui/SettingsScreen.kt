@@ -180,7 +180,14 @@ fun SettingsScreen(onRefresh: () -> Unit, onLogout: () -> Unit) {
         }
         Text("Formato en pantalla completa", color = Color.White)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            RESIZE_LABELS.forEachIndexed { i, n -> OptChip(n, fmt == i) { fmt = i; Playback.resize = i; Store.setResizeMode(i) } }
+            for (i in RESIZE_LABELS.indices) {
+                val n: String = RESIZE_LABELS[i]
+                OptChip(n, fmt == i) {
+                    fmt = i
+                    Playback.resize = i
+                    Store.setResizeMode(i)
+                }
+            }
         }
         SettingSwitch("Seguir reproduciendo en segundo plano", bg) { bg = it; Store.setBgPlay(it) }
         SettingSwitch("Imagen en imagen al salir de la app", pip) { pip = it; Store.setPipOnLeave(it) }
