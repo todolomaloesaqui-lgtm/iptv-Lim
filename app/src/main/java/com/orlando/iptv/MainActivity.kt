@@ -889,7 +889,7 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
         }
         if (s == null && cats.isNotEmpty()) ChipBar(listOf("Todos", "Favoritos") + cats.map { it.name }, order.indexOf(catId).coerceAtLeast(0)) { Nav.liveCat = order[it] }
         if (Nav.guide && s != null) {
-            MainGuideList(src, s, Modifier.weight(1f))
+            GuideList(src, s, Modifier.weight(1f))
         } else if (sh == null) {
             Box(Modifier.fillMaxWidth().weight(1f), Alignment.Center) { CircularProgressIndicator(color = ORANGE) }
         } else if (sh.isEmpty()) {
@@ -1023,23 +1023,6 @@ fun ChannelCompact(src: Source, c: Item, selected: Boolean, onClick: () -> Unit)
     }
 }
 
-@Composable
-fun MainGuideList(src: Source, c: Item, modifier: Modifier) {
-    val progs by produceState<List<Prog>?>(null, c.id) {
-        value = withContext(Dispatchers.IO) { runCatching { src.epg(c) }.getOrDefault(emptyList()) }
-    }
-    val l = progs
-    LazyColumn(modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-        if (l == null) item { CircularProgressIndicator(color = ORANGE) }
-        else if (l.isEmpty()) item { Text("Sin guía disponible para este canal.", color = GRAY) }
-        else items(l) { p ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                Text("${hm(p.start)}–${hm(p.stop)}", color = ORANGE, fontSize = 14.sp, modifier = Modifier.width(110.dp))
-                Text(p.title, color = if (p.start <= System.currentTimeMillis() / 1000 && p.stop > System.currentTimeMillis() / 1000) ORANGE else Color.White, fontSize = 15.sp)
-            }
-        }
-    }
-}
 
 @Composable
 fun ChipBar(names: List<String>, selIndex: Int, onPick: (Int) -> Unit) {
