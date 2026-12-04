@@ -889,7 +889,7 @@ fun LiveScreen(src: Source, onMulti: () -> Unit) {
         }
         if (s == null && cats.isNotEmpty()) ChipBar(listOf("Todos", "Favoritos") + cats.map { it.name }, order.indexOf(catId).coerceAtLeast(0)) { Nav.liveCat = order[it] }
         if (Nav.guide && s != null) {
-            GuideList(src, s, Modifier.weight(1f))
+            MainGuideList(src, s, Modifier.weight(1f))
         } else if (sh == null) {
             Box(Modifier.fillMaxWidth().weight(1f), Alignment.Center) { CircularProgressIndicator(color = ORANGE) }
         } else if (sh.isEmpty()) {
@@ -1024,7 +1024,7 @@ fun ChannelCompact(src: Source, c: Item, selected: Boolean, onClick: () -> Unit)
 }
 
 @Composable
-fun GuideList(src: Source, c: Item, modifier: Modifier) {
+fun MainGuideList(src: Source, c: Item, modifier: Modifier) {
     val progs by produceState<List<Prog>?>(null, c.id) {
         value = withContext(Dispatchers.IO) { runCatching { src.epg(c) }.getOrDefault(emptyList()) }
     }
