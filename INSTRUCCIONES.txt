@@ -1,0 +1,21 @@
+ARREGLOS LUMIO sobre el commit 515b964 (build #41)
+
+Cambios (5 archivos):
+1. AndroidManifest.xml: aplica el tema Theme.App (NoActionBar + fondo negro) que ya existia en
+   themes.xml pero nunca estaba puesto -> quita el encabezado "Lumio" y la franja blanca.
+   Declara DlService (descargas) y su permiso; estaba en el codigo pero no en el manifest.
+2. CrashLog.kt (nuevo) + MainActivity.kt: guarda el error que cierre la app y lo muestra en un
+   cuadro "Ultimo cierre inesperado" al abrirla de nuevo. Haz captura y mandamela.
+3. PlaybackService.kt y Playback.kt: dejan de tragarse en silencio los errores del servicio
+   en primer plano (la causa mas probable del cierre a los ~10 s); ahora los registran.
+
+NO se ha compilado aqui: el build de GitHub Actions es la prueba.
+
+Uso en Termux (dentro de la carpeta del proyecto):
+  git fetch origin
+  git branch respaldo origin/main && git push origin respaldo
+  git checkout -B restaurado 515b964
+  unzip -o /sdcard/Download/lumio-arreglos.zip
+  git add -A && git commit -m "Restaurar #41 + arreglos tema, DlService y registro de cierres"
+  git push origin restaurado
+(Cuando el build de 'restaurado' salga en verde, avisame y vemos como dejarlo en main.)
