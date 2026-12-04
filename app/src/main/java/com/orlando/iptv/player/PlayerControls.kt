@@ -127,6 +127,8 @@ fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: (
     val cur = Playback.current
     val live = cur?.live == true
     val e = Playback.exo
+    val spinScope = rememberCoroutineScope()
+    fun setFs(enter: Boolean) { if (isTelevisionUi(ctx)) Playback.fs = enter else spinScope.launch { spinFullscreen(ctx, enter) } }
     var showTracks by remember { mutableStateOf(false) }
     val am = remember { ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val maxVol = remember { am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
@@ -153,7 +155,7 @@ fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: (
                         val down = acc > 90f
                         acc = 0f
                         if (!full) {
-                            if (up) Playback.fs = true else if (down) onCollapse()
+                            if (up) setFs(true) else if (down) onCollapse()
                         } else if (live) {
                             val upNext = Store.swipeUpNext()
                             if (up) Playback.zap(ctx, if (upNext) 1 else -1) else if (down) Playback.zap(ctx, if (upNext) -1 else 1)
@@ -230,7 +232,7 @@ fun BoxScope.PlayerControls(full: Boolean, onClose: (() -> Unit)?, onCollapse: (
                 }
             }
             Box(Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 2.dp)) {
-                CircBtn(if (full) Icons.Rounded.RiFullExit else Icons.Rounded.RiFull, "Pantalla completa", 34.dp) { Playback.fs = !Playback.fs }
+                CircBtn(if (full) Icons.Rounded.RiFullExit else Icons.Rounded.RiFull, "Pantalla completa", 34.dp) { setFs(!full) }
             }
         }
     }

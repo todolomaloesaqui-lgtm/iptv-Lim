@@ -141,7 +141,12 @@ fun App() {
     SideEffect { Playback.src = src; AppState.fsNow = fsNow; AppState.multi = multi }
     LaunchedEffect(cur != null) { if (cur != null) while (true) { delay(5000); Playback.saveHist() } }
     LaunchedEffect(Playback.fs) {
-        act?.requestedOrientation = if (Playback.fs) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (Playback.fs) {
+            Playback.cancelPortraitLock()
+            act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else if (!Playback.toPortrait) {
+            act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
     }
     val immersive = fsNow || (tvLayout && landscape)
     LaunchedEffect(fsNow, immersive) {

@@ -19,6 +19,10 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.material.icons.Icons
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.rounded.ClosedCaption as RiCc
 import androidx.compose.material.icons.rounded.Replay10 as RiBack10
@@ -180,8 +184,18 @@ fun BoxScope.VideoOverlays() {
 
 @Composable
 fun VideoArea(onCollapse: () -> Unit) {
-    Box(Modifier.fillMaxWidth().background(Color.Black), Alignment.Center) {
-        Box(Modifier.widthIn(max = 680.dp).fillMaxWidth().aspectRatio(16f / 9f)) {
+    Box(Modifier.fillMaxWidth().background(Color.Black).zIndex(if (Playback.rotDir == -1) 1f else 0f), Alignment.Center) {
+        Box(
+            Modifier.widthIn(max = 680.dp).fillMaxWidth().aspectRatio(16f / 9f).graphicsLayer {
+                if (Playback.rotDir == -1) {
+                    val r = Playback.rot
+                    rotationZ = -90f * r
+                    val k = 1f + 0.8f * r
+                    scaleX = k; scaleY = k
+                    alpha = 1f - ((r - 0.65f) / 0.35f).coerceIn(0f, 1f)
+                }
+            }
+        ) {
             PlayerSurface(Modifier.fillMaxSize())
             PlayerControls(full = false, onClose = { Playback.stop() }, onCollapse = onCollapse)
             VideoOverlays()
@@ -232,16 +246,31 @@ fun FullscreenView() {
     val cur = Playback.current
     val live = cur != null && cur.live
     val out = Playback.minimizing
-    var entered by remember { mutableStateOf(false) }
+    var entered by remember { mutableStateOf(Playback.rotDir == -1) }
     LaunchedEffect(Unit) { entered = true }
+    // si venimos del giro de la vista vertical, esta vista termina de girar hasta quedar derecha
+    val spinIn = remember { Animatable(if (Playback.rotDir == -1) 1f else 0f) }
+    LaunchedEffect(Unit) { if (spinIn.value > 0f) spinIn.animateTo(0f, tween(380, easing = FastOutSlowInEasing)) }
     // t: 0 = tamaño mini, 1 = pantalla completa
     val t by animateFloatAsState(if (entered && !out) 1f else 0f, tween(300), label = "fsAnim")
     LaunchedEffect(out) { if (out) { delay(310); Playback.collapse() } }
     BoxWithConstraints(Modifier.fillMaxSize().background(BG)) {
         val ratio = maxWidth.value / maxHeight.value.coerceAtLeast(1f)
+        val minK = (maxHeight.value / maxWidth.value.coerceAtLeast(1f)).coerceIn(0.2f, 1f) * 0.92f
         val f = 0.3f + 0.7f * t
         Box(
             Modifier.align(Alignment.BottomEnd).fillMaxWidth(f).fillMaxHeight(f)
+                .graphicsLayer {
+                    val ex = if (Playback.rotDir == 1) Playback.rot else 0f
+                    val si = spinIn.value
+                    val x = ex + si
+                    if (x > 0f) {
+                        rotationZ = 90f * x
+                        val k = 1f - (1f - minK) * x
+                        scaleX = k; scaleY = k
+                        alpha = if (ex > 0f) 1f - ((ex - 0.65f) / 0.35f).coerceIn(0f, 1f) else 1f - si
+                    }
+                }
                 .clip(RoundedCornerShape((16f * (1f - t)).dp)).background(Color.Black)
         ) {
             PlayerSurface(Modifier.fillMaxSize(), fullscreen = true, screenRatio = ratio)

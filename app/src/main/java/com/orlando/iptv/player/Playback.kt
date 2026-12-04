@@ -66,6 +66,41 @@ object Playback {
     var wantPlay by mutableStateOf(true)
     var nextPrompt by mutableStateOf<NextDl?>(null)
     var curIndex = 0
+    /** Giro de pantalla completa: progreso 0..1, sentido (-1 entrar, 1 salir) y si está en curso. */
+    var rot by mutableStateOf(0f)
+    var rotDir by mutableStateOf(0)
+    var rotating by mutableStateOf(false)
+    /** Mientras es true la actividad queda bloqueada en vertical hasta que el teléfono se ponga derecho. */
+    var toPortrait = false
+    private var oriListener: android.view.OrientationEventListener? = null
+
+    private fun releasePortraitLock(act: android.app.Activity?, restore: Boolean) {
+        oriListener?.disable(); oriListener = null
+        toPortrait = false
+        if (restore) act?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+
+    /** Pasa de pantalla completa a la vista vertical (video arriba + lista) y bloquea vertical hasta que el teléfono se ponga derecho. */
+    fun rotateToPortrait(c: Context) {
+        val act = c as? android.app.Activity
+        if (act == null) { fs = false; return }
+        oriListener?.disable()
+        toPortrait = true
+        act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        fs = false
+        val l = object : android.view.OrientationEventListener(c.applicationContext) {
+            override fun onOrientationChanged(o: Int) {
+                if (o == ORIENTATION_UNKNOWN) return
+                if (fs) { releasePortraitLock(act, false); return }
+                if (o <= 25 || o >= 335 || o in 155..205) releasePortraitLock(act, true)
+            }
+        }
+        oriListener = l
+        if (l.canDetectOrientation()) l.enable() else releasePortraitLock(act, true)
+    }
+
+    /** Al volver a pantalla completa se cancela el bloqueo vertical. */
+    fun cancelPortraitLock() { oriListener?.disable(); oriListener = null; toPortrait = false }
     var appCtx: Context? = null
     private var svcOn = false
     var chanList by mutableStateOf(false)

@@ -143,7 +143,7 @@ fun Search(src: Source, onOpen: (Item) -> Unit, onClose: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onClose) { Text("←", color = Color.White, fontSize = 20.sp) }
+                Box(Modifier.padding(end = 8.dp)) { BackCircle(44.dp) { onClose() } }
                 OutlinedTextField(q, { Nav.searchQ = it }, label = { Text("Buscar películas, series y canales") }, singleLine = true, modifier = Modifier.weight(1f))
             }
         }

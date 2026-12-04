@@ -14,6 +14,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -53,6 +56,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 val LRed = Color(0xFFE50914)
@@ -98,14 +104,36 @@ fun FavHeart(fav: Boolean, size: Dp = 32.dp, modifier: Modifier = Modifier, onCl
     )
 }
 
-/** Botón de volver: círculo oscuro para que se lea sobre cualquier video. */
+/** Botón de volver: círculo oscuro con aro, igual que el resto de botones, para que se lea sobre cualquier fondo. */
 @Composable
-fun BackCircle(size: Dp = 42.dp, onClick: () -> Unit) {
-    Box(
-        Modifier.size(size).clip(CircleShape).background(Color(0xB3000000)).border(1.5.dp, LRing, CircleShape)
-            .focusBorder(CircleShape).clickable { Playback.tick++; onClick() },
-        Alignment.Center
-    ) { Icon(Icons.Rounded.ArrowBack, "Volver", tint = Color.White, modifier = Modifier.size(size * 0.55f)) }
+fun BackCircle(size: Dp = 44.dp, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    CircBtn(Icons.Rounded.ArrowBack, "Volver", size, bg = Color(0x99000000), modifier = modifier) { onClick() }
+}
+
+/** true en Android TV (ahí no hay giro de pantalla). */
+fun isTelevisionUi(c: Context): Boolean =
+    (c.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK) == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+
+/**
+ * Giro de pantalla completa: el video gira 90° (encogiéndose o agrandándose) y al terminar se cambia la
+ * orientación real. enter = true: de la vista vertical a pantalla completa. enter = false: de pantalla
+ * completa a la vista vertical.
+ */
+suspend fun spinFullscreen(c: Context, enter: Boolean) {
+    if (Playback.rotating) return
+    Playback.rotating = true
+    Playback.rotDir = if (enter) -1 else 1
+    Playback.rot = 0f
+    try {
+        animate(0f, 1f, animationSpec = tween(380, easing = FastOutSlowInEasing)) { v, _ -> Playback.rot = v }
+        if (enter) Playback.fs = true else Playback.rotateToPortrait(c)
+    } finally {
+        // el estado del giro se queda hasta que la otra vista ya está en pantalla
+        withContext(NonCancellable) {
+            delay(900)
+            Playback.rot = 0f; Playback.rotDir = 0; Playback.rotating = false
+        }
+    }
 }
 
 @Composable
@@ -124,6 +152,7 @@ private fun InfoChip(text: String, accent: Boolean = false) {
 @Composable
 fun BoxScope.LumioFullscreenControls() {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val cur = Playback.current
     val live = cur?.live == true
     val e = Playback.exo
@@ -312,7 +341,10 @@ fun BoxScope.LumioFullscreenControls() {
                             e?.repeatMode = if (repeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                         }
                         CircBtn(Icons.Rounded.ClosedCaption, "Subtítulos", 38.dp) { trackMode = "subs" }
-                        CircBtn(Icons.Rounded.AspectRatio, "Aspecto: " + RESIZE_LABELS[Playback.resize], 38.dp) { Playback.cycleResize() }
+                        // pantalla completa: gira hacia la vista vertical (el formato de imagen sigue en Ajustes > Aspecto)
+                        CircBtn(Icons.Rounded.FullscreenExit, "Salir de pantalla completa", 38.dp) {
+                            if (isTelevisionUi(ctx)) Playback.fs = false else scope.launch { spinFullscreen(ctx, false) }
+                        }
                         CircBtn(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, "Silenciar", 38.dp) {
                             muted = !muted; e?.volume = if (muted) 0f else 1f
                         }

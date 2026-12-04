@@ -131,10 +131,7 @@ fun DetailHero(media: Item, d: Detail?, rating: String, onBack: () -> Unit) {
             modifier = Modifier.fillMaxSize()
         )
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.4f to Color.Transparent, 1f to BG)))
-        Box(
-            Modifier.padding(top = 14.dp, start = 16.dp).size(48.dp).clip(CircleShape).background(Color(0x99000000)).focusBorder().clickable(onClick = onBack),
-            Alignment.Center
-        ) { Text("←", color = Color.White, fontSize = 22.sp) }
+        Box(Modifier.padding(top = 14.dp, start = 16.dp)) { BackCircle(48.dp, onClick = onBack) }
         Row(Modifier.align(Alignment.BottomStart).padding(16.dp), verticalAlignment = Alignment.Bottom) {
             AsyncImage(
                 model = media.img, contentDescription = null, contentScale = ContentScale.Crop,
